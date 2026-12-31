@@ -645,11 +645,17 @@ export const deleteMailbox = Effect.fn("mailboxes.delete")(function* (id: string
   if (HOLDS_MAIL.has(m.kind)) {
     const store = yield* Mailboxes
     const held = yield* store.count(id)
+    const uncovered = () =>
+      new MailboxConflict({
+        message: `${m.address} holds ${held} message${held === 1 ? "" : "s"} that no export covers yet. Export it (POST /v1/mailboxes/${id}/exports), then remove it.`,
+        reason: "no-recent-export",
+      })
+    // Mail stored up to here is safe to erase: none of it, or what was there when an export began.
+    let through = -1
     if (held > 0) {
-      // An export only protects the mail it holds: one taken before newer mail arrived doesn't count.
       const exported = yield* database.query("mailboxes.completeExport", (db) =>
         db
-          .select({ id: mailboxExports.id })
+          .select({ startedAt: mailboxExports.createdAt })
           .from(mailboxExports)
           .where(
             and(
@@ -658,16 +664,15 @@ export const deleteMailbox = Effect.fn("mailboxes.delete")(function* (id: string
               gte(mailboxExports.messageCount, held),
             ),
           )
+          .orderBy(desc(mailboxExports.createdAt))
+          .limit(1)
           .get(),
       )
-      if (!exported) {
-        return yield* new MailboxConflict({
-          message: `${m.address} holds ${held} message${held === 1 ? "" : "s"} that no export covers yet. Export it (POST /v1/mailboxes/${id}/exports), then remove it.`,
-          reason: "no-recent-export",
-        })
-      }
+      if (!exported) return yield* uncovered()
+      through = exported.startedAt
     }
-    yield* store.erase(id)
+    // The mailbox decides as it erases: the counts can match after one message went and another came.
+    if (!(yield* store.eraseStoredBy(id, through))) return yield* uncovered()
   }
   yield* database.query("mailboxes.delete", (db) => db.delete(mailboxes).where(eq(mailboxes.id, id)).run())
   yield* recordAudit({ actor, action: "mailbox.deleted", target: id, before: summary(m) })

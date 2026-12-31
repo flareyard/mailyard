@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect"
 import type { Env } from "../Bindings.ts"
 import { requireMailbox } from "../mail/access.ts"
+import { standingOf } from "../mail/standing.ts"
 import { authorize, problem } from "./auth.ts"
 import { runtimeFor } from "./inbound.ts"
 
@@ -31,6 +32,11 @@ export const handleLive = async (request: Request, env: Env, mailboxId: string) 
   // `?since=<seq>` carries through, so the mailbox replays what this client missed.
   const since = new URL(request.url).searchParams.get("since")
   return stub.fetch(`https://mailbox/live${since !== null ? `?since=${encodeURIComponent(since)}` : ""}`, {
-    headers: { upgrade: "websocket", ...(auth.protocol ? { "x-mailyard-protocol": auth.protocol } : {}) },
+    headers: {
+      upgrade: "websocket",
+      // Who this is, so the mailbox can ask again later whether they may still read it.
+      "x-mailyard-standing": JSON.stringify({ ...standingOf(auth.caller), mailboxId }),
+      ...(auth.protocol ? { "x-mailyard-protocol": auth.protocol } : {}),
+    },
   })
 }

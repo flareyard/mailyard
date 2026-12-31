@@ -30,6 +30,8 @@ export class Mailboxes extends Context.Service<
     ): Effect.Effect<{ readonly messages: number; readonly bytes: number }, MailboxUnavailable>
     /** Deletes everything the mailbox stores. Only after an export (src/domain/mailboxes.ts). */
     erase(mailboxId: string): Effect.Effect<void, MailboxUnavailable>
+    /** Erases it unless it holds mail stored after `through`; says whether it did. */
+    eraseStoredBy(mailboxId: string, through: number): Effect.Effect<boolean, MailboxUnavailable>
     /** Gives a sent copy the Message-ID Email Service assigned it. */
     setMessageId(mailboxId: string, id: string, messageId: string): Effect.Effect<void, MailboxUnavailable>
   }
@@ -65,6 +67,11 @@ export class Mailboxes extends Context.Service<
             try: async () => {
               await MAILBOX.get(MAILBOX.idFromName(mailboxId)).setMessageId(id, messageId)
             },
+            catch: (cause) => new MailboxUnavailable({ mailboxId, cause }),
+          }),
+        eraseStoredBy: (mailboxId, through) =>
+          Effect.tryPromise({
+            try: () => MAILBOX.get(MAILBOX.idFromName(mailboxId)).eraseStoredBy(through),
             catch: (cause) => new MailboxUnavailable({ mailboxId, cause }),
           }),
         erase: (mailboxId) =>

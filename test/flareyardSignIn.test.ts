@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers"
 import { afterEach, describe, expect, it } from "vitest"
 import type { Env } from "../src/Bindings.ts"
-import { handleFlareyardCallback, handleFlareyardStart } from "../src/workers/flareyardSignIn.ts"
+import { handleFlareyardCallback, handleFlareyardStart, safePath } from "../src/workers/flareyardSignIn.ts"
 import { json } from "./helpers.ts"
 
 /**
@@ -192,5 +192,24 @@ describe("signing in through Flareyard (HAL-3360)", () => {
     const a = await begin(person(), { back: "//evil.example/steal" })
     const res = await finish(`code=${a.code}&state=${a.state}`, a.cookie)
     expect(res.headers.get("location")).toBe("/")
+  })
+})
+
+describe("where the hand-off returns to", () => {
+  it("keeps a path on this site", () => {
+    for (const path of ["/", "/mail/inbox", "/campaigns?range=7d#top"]) expect(safePath(path)).toBe(path)
+  })
+
+  it.each([
+    "//evil.example",
+    "/\\evil.example",
+    "/\t/evil.example",
+    "/\n/evil.example",
+    "/.//evil.example",
+    "https://evil.example",
+    "",
+    null,
+  ])("lands on the home page instead of %j", (raw) => {
+    expect(safePath(raw)).toBe("/")
   })
 })

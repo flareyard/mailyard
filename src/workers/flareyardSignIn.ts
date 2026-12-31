@@ -54,9 +54,22 @@ const b64url = (bytes: ArrayBuffer | Uint8Array) => {
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
-/** A path on this site to land on afterwards; anything else lands on the app's home. */
-const safePath = (raw: string | null | undefined) =>
-  raw && raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\") && raw.length <= 2000 ? raw : "/"
+/**
+ * A path on this site to land on afterwards; anything else lands on the app's home. Read as a browser
+ * reads it, which drops tabs and newlines and takes a backslash for a slash.
+ */
+export const safePath = (raw: string | null | undefined) => {
+  if (!raw?.startsWith("/") || raw.length > 2000) return "/"
+  try {
+    const here = "https://this.invalid"
+    const url = new URL(raw, here)
+    const path = `${url.pathname}${url.search}${url.hash}`
+    // "/.//host" resolves here but leaves "//host", which a browser would follow elsewhere.
+    return url.origin === here && !path.startsWith("//") ? path : "/"
+  } catch {
+    return "/"
+  }
+}
 
 const cookieOf = (request: Request, name: string) => {
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {

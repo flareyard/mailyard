@@ -862,6 +862,11 @@ export class MailboxStore {
     return this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM messages").one().n
   }
 
+  /** Whether any message was stored after `at`: received, sent, imported or copied in. */
+  storedAfter(at: number): boolean {
+    return this.sql.exec("SELECT 1 FROM messages WHERE stored_at > ? LIMIT 1", at).toArray().length > 0
+  }
+
   /** What the mailbox keeps in R2 (HAL-3421): each message's original and its extracted attachments. */
   storage(): { readonly messages: number; readonly bytes: number } {
     const m = this.sql
