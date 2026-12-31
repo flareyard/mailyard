@@ -23,6 +23,7 @@ import {
   mailboxError,
   nearestLabelColor,
   type Party,
+  SEND_UNCONFIRMED,
   type SearchHit,
   type StoredMessage,
   type ThreadFilter,
@@ -50,6 +51,15 @@ const partiesText = (parties: ReadonlyArray<Party>) =>
   parties.map((p) => [p.name, p.address].filter(Boolean).join(" ")).join(", ")
 
 const clampLimit = (limit: number | undefined, fallback = 50) => Math.min(Math.max(limit ?? fallback, 1), 200)
+
+/**
+ * How long a draft handed to the sender may stay `due` before it's handed over again: past every retry
+ * the send queue makes on its own (10, a minute apart). The sender knows the send by its `sendAt`, so a
+ * second hand-over never means a second email.
+ */
+const HANDOFF_MS = 30 * 60_000
+/** When handing over again stops and the draft goes back to its author. */
+const HANDOFF_GIVE_UP_MS = 6 * 3_600_000
 
 /** Accepts only a known folder, so nothing from a request reaches SQL unchecked. */
 const assertFolder = (folder: string): Folder => {
@@ -1741,7 +1751,19 @@ export class MailboxStore {
     return num(this.sql.exec("SELECT min(due_at) AS due FROM schedule").one().due)
   }
 
-  /** Runs everything due by now: wakes snoozed threads and marks scheduled drafts due. */
+  /** Checks on a draft handed to the sender: if it's still `due` by then, its job was lost. */
+  private watchHandoff(id: string) {
+    this.sql.exec(
+      "INSERT INTO schedule (kind, target, due_at) VALUES ('handoff', ?, ?) ON CONFLICT (kind, target) DO UPDATE SET due_at = excluded.due_at",
+      id,
+      this.now() + HANDOFF_MS,
+    )
+  }
+
+  /**
+   * Runs everything due by now: wakes snoozed threads, marks scheduled drafts due, and hands over again
+   * a draft whose send job never finished.
+   */
   runDue() {
     return this.transaction(() => {
       const now = this.now()
@@ -1771,6 +1793,17 @@ export class MailboxStore {
           if (draft?.status === "due") {
             events.push({ type: "draft.due", draft })
             dueDrafts.push(draft.id)
+            this.watchHandoff(draft.id)
+          }
+        } else if (item.kind === "handoff") {
+          const draft = this.draft(target)
+          if (draft?.status !== "due") {
+            this.sql.exec("DELETE FROM schedule WHERE kind = 'handoff' AND target = ?", target)
+          } else if (now - (draft.sendAt ?? 0) > HANDOFF_GIVE_UP_MS) {
+            events.push(this.putBack(target, SEND_UNCONFIRMED, null))
+          } else {
+            dueDrafts.push(draft.id)
+            this.watchHandoff(draft.id)
           }
         }
       }
@@ -1885,7 +1918,7 @@ export class MailboxStore {
         merged.replyMode,
         merged.sourceMessageId,
       )
-      this.sql.exec("DELETE FROM schedule WHERE kind = 'send' AND target = ?", id)
+      this.sql.exec("DELETE FROM schedule WHERE kind IN ('send', 'handoff') AND target = ?", id)
       const draft = this.draft(id) as Draft
       return {
         draft,
@@ -1936,7 +1969,7 @@ export class MailboxStore {
         this.now(),
         id,
       )
-      this.sql.exec("DELETE FROM schedule WHERE kind = 'send' AND target = ?", id)
+      this.sql.exec("DELETE FROM schedule WHERE kind IN ('send', 'handoff') AND target = ?", id)
       const updated = this.draft(id) as Draft
       return {
         draft: updated,
@@ -1951,7 +1984,7 @@ export class MailboxStore {
       const draft = this.draft(id)
       if (!draft) throw mailboxError("not_found", `No draft ${id}`)
       this.sql.exec("DELETE FROM drafts WHERE id = ?", id)
-      this.sql.exec("DELETE FROM schedule WHERE kind = 'send' AND target = ?", id)
+      this.sql.exec("DELETE FROM schedule WHERE kind IN ('send', 'handoff') AND target = ?", id)
       return {
         blobKeys: draft.attachments.map((a) => a.key),
         events: [{ type: "drafts.changed", drafts: [], removedDraftIds: [id] } as MailboxEvent],
@@ -1997,17 +2030,20 @@ export class MailboxStore {
     })
   }
 
-  /** Puts a due draft back on the schedule, for when handing it to the sender failed. */
+  /**
+   * Puts a due draft back on the schedule, for when handing it to the sender failed. `sendAt` stays: with
+   * the draft's id it names this send (see `sendKeyOf`), so trying later is still the same send.
+   */
   requeueDraft(id: string, at: number) {
     return this.transaction(() => {
       const draft = this.draft(id)
       if (draft?.status !== "due") return { requeued: false, events: [] as Array<MailboxEvent> }
       this.sql.exec(
-        "UPDATE drafts SET status = 'scheduled', send_at = ?, updated_at = ? WHERE id = ?",
-        at,
+        "UPDATE drafts SET status = 'scheduled', updated_at = ? WHERE id = ? AND status = 'due'",
         this.now(),
         id,
       )
+      this.sql.exec("DELETE FROM schedule WHERE kind = 'handoff' AND target = ?", id)
       this.sql.exec(
         "INSERT INTO schedule (kind, target, due_at) VALUES ('send', ?, ?) ON CONFLICT (kind, target) DO UPDATE SET due_at = excluded.due_at",
         id,
@@ -2031,19 +2067,25 @@ export class MailboxStore {
 
   /** A send that failed for good: the draft returns to the drafts folder with the reason. */
   failDraft(id: string, error: string, blockedReason: string | null = null) {
-    return this.transaction(() => {
-      if (!this.draft(id)) return { events: [] as Array<MailboxEvent> }
-      this.sql.exec(
-        "UPDATE drafts SET status = 'draft', send_at = NULL, last_error = ?, blocked_reason = ?, updated_at = ? WHERE id = ?",
-        error.slice(0, 1000),
-        blockedReason,
-        this.now(),
-        id,
-      )
-      this.sql.exec("DELETE FROM schedule WHERE kind = 'send' AND target = ?", id)
-      const draft = this.draft(id) as Draft
-      return { events: [{ type: "drafts.changed", drafts: [draft], removedDraftIds: [] } as MailboxEvent] }
-    })
+    return this.transaction(() => ({
+      // Only while it's being sent: a late duplicate job leaves a draft its author has since changed alone.
+      events:
+        this.draft(id)?.status === "due"
+          ? [this.putBack(id, error, blockedReason)]
+          : ([] as Array<MailboxEvent>),
+    }))
+  }
+
+  private putBack(id: string, error: string, blockedReason: string | null): MailboxEvent {
+    this.sql.exec(
+      "UPDATE drafts SET status = 'draft', send_at = NULL, last_error = ?, blocked_reason = ?, updated_at = ? WHERE id = ? AND status = 'due'",
+      error.slice(0, 1000),
+      blockedReason,
+      this.now(),
+      id,
+    )
+    this.sql.exec("DELETE FROM schedule WHERE kind IN ('send', 'handoff') AND target = ?", id)
+    return { type: "drafts.changed", drafts: [this.draft(id) as Draft], removedDraftIds: [] }
   }
 
   /** Whether an R2 attachment key belongs to a message in this mailbox, so a draft may reuse it. */
