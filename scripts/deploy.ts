@@ -3,13 +3,15 @@
  * `bun run deploy`: puts Mailyard into the Cloudflare account Wrangler is signed in to, with nothing
  * pasted (HAL-3587). Safe to run again: each step only does what's missing.
  *
- * 1. Builds the web app.
- * 2. Creates any queue wrangler.jsonc names that doesn't exist yet (and its dead-letter queue).
- * 3. Deploys the Worker; Wrangler provisions the D1 database and the R2 bucket by name.
- * 4. Applies the D1 migrations.
- * 5. Sets the internal signing secrets that aren't set yet, each a fresh random value piped straight
+ * 1. Checks the account. A first deploy stops if a database with tables or a bucket already has
+ *    Mailyard's names, since Wrangler would connect to it without asking; `--use-existing` says that's intended.
+ * 2. Builds the web app.
+ * 3. Creates any queue wrangler.jsonc names that doesn't exist yet (and its dead-letter queue).
+ * 4. Deploys the Worker; Wrangler provisions the D1 database and the R2 bucket by name.
+ * 5. Applies the D1 migrations.
+ * 6. Sets the internal signing secrets that aren't set yet, each a fresh random value piped straight
  *    to Wrangler: they're never printed, written to disk, or known to anyone.
- * 6. On a workspace nobody has claimed, prints a one-time claim link: the way in, instead of an
+ * 7. On a workspace nobody has claimed, prints a one-time claim link: the way in, instead of an
  *    admin key. `bun run claim-link` prints a new one (and voids the last).
  *
  * `bun run owner-link https://<address>` prints a one-time sign-in link for the owner of a claimed
@@ -20,6 +22,7 @@
  */
 import { parseJsonc } from "../tools/manifest/resources.ts"
 import { missingSecrets, OWNER_SQL, type Owner, ownerLink, ownerLinkSql } from "./access.ts"
+import { bucketExists, databaseId, refusal, TABLES_SQL, tableCount, workerExists } from "./existing.ts"
 
 const ROOT = new URL("..", import.meta.url).pathname
 /** Secrets Mailyard signs and seals with. Generated when missing; never shown. */
@@ -61,7 +64,8 @@ const sha256 = async (text: string) =>
 type Config = {
   name: string
   vars?: Record<string, string>
-  d1_databases?: Array<{ database_name: string }>
+  d1_databases?: Array<{ database_name: string; database_id?: string }>
+  r2_buckets?: Array<{ bucket_name: string }>
   queues?: {
     producers?: Array<{ queue: string }>
     consumers?: Array<{ queue: string; dead_letter_queue?: string }>
@@ -151,14 +155,47 @@ if (process.argv.includes("--owner-link")) {
   process.exit(0)
 }
 
-step(1, "Building the web app")
+step(1, "Checking the account")
+/** What a first deploy would take over, or null. A database given by id was chosen, so it isn't checked. */
+const inTheWay = async () => {
+  if (workerExists(await wrangler(["deployments", "list", "--name", config.name, "--json"], { quiet: true })))
+    return null
+  const listed = config.d1_databases?.[0]?.database_id
+    ? null
+    : databaseId(await wrangler(["d1", "list", "--json"], { quiet: true }), database)
+  const tables = listed ? tableCount(await d1(TABLES_SQL)) : 0
+  const bucket = config.r2_buckets?.[0]?.bucket_name
+  const taken =
+    bucket !== undefined &&
+    bucketExists(await wrangler(["r2", "bucket", "info", bucket, "--json"], { quiet: true }))
+  return refusal({
+    database: listed ? { name: database, id: listed, tables } : null,
+    bucket: taken ? bucket : null,
+  })
+}
+if (process.argv.includes("--use-existing")) console.log("   using the data already in the account")
+else {
+  try {
+    const stop = await inTheWay()
+    if (stop) {
+      console.error(`\n${stop}\n`)
+      process.exit(1)
+    }
+    console.log("   nothing in the way")
+  } catch (error) {
+    console.error(`   ${(error as Error).message}\n   Nothing was changed.`)
+    process.exit(1)
+  }
+}
+
+step(2, "Building the web app")
 if (!(await Bun.file(`${ROOT}/web/node_modules/.bin/vite`).exists())) {
   const installed = await run(["bun", "install", "--frozen-lockfile"], { cwd: `${ROOT}/web` })
   if (installed.code !== 0) process.exit(1)
 }
 if ((await run(["bun", "run", "build"], { cwd: `${ROOT}/web` })).code !== 0) process.exit(1)
 
-step(2, "Queues")
+step(3, "Queues")
 const queues = new Set<string>()
 for (const p of config.queues?.producers ?? []) queues.add(p.queue)
 for (const c of config.queues?.consumers ?? []) {
@@ -176,16 +213,16 @@ for (const queue of [...queues].sort()) {
   }
 }
 
-step(3, "Deploying the Worker")
+step(4, "Deploying the Worker")
 const deployed = await wrangler(["deploy"])
 if (deployed.code !== 0) process.exit(1)
 const origin = originFrom(deployed.out)
 console.log(`   deployed ${config.name}${origin ? ` at ${origin}` : ""}`)
 
-step(4, "Database migrations")
+step(5, "Database migrations")
 if ((await wrangler(["d1", "migrations", "apply", database, "--remote"])).code !== 0) process.exit(1)
 
-step(5, "Signing secrets")
+step(6, "Signing secrets")
 const listed = await wrangler(["secret", "list", "--format", "json"], { quiet: true })
 let missing: ReadonlyArray<string>
 try {
@@ -206,7 +243,7 @@ else {
   console.log(`   generated ${missing.join(", ")}`)
 }
 
-step(6, "Claiming")
+step(7, "Claiming")
 if (!origin) console.log("   Run `bun run claim-link https://<your address>` to get your claim link.")
 else {
   try {
