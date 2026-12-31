@@ -4,11 +4,13 @@
  * count, pause, resume and cancel, retry failed (asking for the password again), and the catch-up pass.
  * Polled while it runs and moved by `import.progress` frames on the mailbox socket.
  */
+
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 import { type ReactElement, useCallback, useState } from "react"
 import { ApiError, api, unwrap } from "../../api/client.ts"
 import { Gated } from "../../auth/NoPermission.tsx"
+import { changeLoaded } from "../../lib/cache.ts"
 import { fmtInt, num } from "../../lib/format.ts"
 import type { LiveFrame } from "../../live/socket.ts"
 import { useMailboxLive } from "../../live/useMailboxLive.ts"
@@ -562,8 +564,8 @@ export function RetrySheet({ imp, onClose }: { imp: MailImport; onClose: () => v
     onSuccess: (next) => {
       setPassword("")
       qc.setQueryData(pageKeys.import(mailboxId, next.id), next)
-      qc.setQueryData<ImportList>(pageKeys.imports(mailboxId), (old) => ({
-        imports: [next, ...(old?.imports ?? [])],
+      changeLoaded<ImportList>(qc, pageKeys.imports(mailboxId), (old) => ({
+        imports: [next, ...old.imports.filter((x) => x.id !== next.id)],
       }))
       toast({ title: `Retrying ${fmtInt(retryable)} messages`, sub: `A new import linked to ${imp.id}.` })
       navigate({

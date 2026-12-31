@@ -3,11 +3,13 @@
  * while it runs (polled), then signed download links with the time they stop working (downloadsExpireAt),
  * and the earlier exports. GET/POST …/exports, GET …/exports/{exportId}.
  */
+
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { useEffect } from "react"
 import { ApiError, api, unwrap } from "../../api/client.ts"
 import { Gated } from "../../auth/NoPermission.tsx"
+import { changeLoaded } from "../../lib/cache.ts"
 import { fmtInt, num } from "../../lib/format.ts"
 import { Icon } from "../../ui/icons.tsx"
 import { PanelError, PanelSkeleton, RequestId } from "../../ui/Panel.tsx"
@@ -60,7 +62,10 @@ export function ExportPage() {
       unwrap(
         api.POST("/v1/mailboxes/{id}/exports", { params: { path: { id: mailboxId } } }),
       ) as Promise<MailExport>,
-    onSuccess: (e) => qc.setQueryData<ExportList>(key, (old) => ({ exports: [e, ...(old?.exports ?? [])] })),
+    onSuccess: (e) =>
+      changeLoaded<ExportList>(qc, key, (old) => ({
+        exports: [e, ...old.exports.filter((x) => x.id !== e.id)],
+      })),
   })
   const done = exports.filter((e) => !active(e))
   return (

@@ -4,11 +4,13 @@
  * tab lists the senders whose remote images always show (HAL-3369): GET/POST …/image-senders,
  * DELETE …/image-senders/{value}, the same list a message's "Always show from …" adds to.
  */
+
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { useState } from "react"
 import { ApiError, api, unwrap } from "../../api/client.ts"
 import { Gated } from "../../auth/NoPermission.tsx"
+import { changeLoaded } from "../../lib/cache.ts"
 import { Icon } from "../../ui/icons.tsx"
 import { PanelError, PanelSkeleton } from "../../ui/Panel.tsx"
 import { useMail } from "../context.tsx"
@@ -66,8 +68,8 @@ export function SendersPanel({
         }),
       ) as Promise<Sender>,
     onSuccess: (s) => {
-      qc.setQueryData<SenderList>(key, (old) => ({
-        senders: [s, ...(old?.senders ?? []).filter((x) => x.value !== s.value)],
+      changeLoaded<SenderList>(qc, key, (old) => ({
+        senders: [s, ...old.senders.filter((x) => x.value !== s.value)],
       }))
       setValue("")
     },
@@ -80,8 +82,8 @@ export function SendersPanel({
       ),
     onMutate: (v) => {
       const before = qc.getQueryData<SenderList>(key)
-      qc.setQueryData<SenderList>(key, (old) => ({
-        senders: (old?.senders ?? []).filter((x) => x.value !== v),
+      changeLoaded<SenderList>(qc, key, (old) => ({
+        senders: old.senders.filter((x) => x.value !== v),
       }))
       return { before }
     },
@@ -246,8 +248,8 @@ function ImageSendersBody() {
         }),
       ) as Promise<ImageSender>,
     onSuccess: (s) => {
-      qc.setQueryData<ImageSenderList>(key, (old) => ({
-        senders: [s, ...(old?.senders ?? []).filter((x) => x.value !== s.value)],
+      changeLoaded<ImageSenderList>(qc, key, (old) => ({
+        senders: [s, ...old.senders.filter((x) => x.value !== s.value)],
       }))
       setValue("")
     },
@@ -262,8 +264,8 @@ function ImageSendersBody() {
       ),
     onMutate: (v) => {
       const before = qc.getQueryData<ImageSenderList>(key)
-      qc.setQueryData<ImageSenderList>(key, (old) => ({
-        senders: (old?.senders ?? []).filter((x) => x.value !== v),
+      changeLoaded<ImageSenderList>(qc, key, (old) => ({
+        senders: old.senders.filter((x) => x.value !== v),
       }))
       return { before }
     },

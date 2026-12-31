@@ -3,11 +3,13 @@
  * imports, a new IMAP import (probe first: every folder, its count, where it goes and what's skipped and
  * why; then copy), an mbox import (an upload or another mailbox's export), and the way to Export.
  */
+
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 import { ApiError, api, unwrap } from "../../api/client.ts"
 import { Gated } from "../../auth/NoPermission.tsx"
+import { changeLoaded } from "../../lib/cache.ts"
 import { fmtInt, num } from "../../lib/format.ts"
 import { Icon } from "../../ui/icons.tsx"
 import { PanelError, PanelSkeleton, RequestId } from "../../ui/Panel.tsx"
@@ -154,8 +156,8 @@ function ImapImport() {
         }),
       ) as Promise<MailImport>,
     onSuccess: (imp) => {
-      qc.setQueryData<ImportList>(pageKeys.imports(mailboxId), (old) => ({
-        imports: [imp, ...(old?.imports ?? [])],
+      changeLoaded<ImportList>(qc, pageKeys.imports(mailboxId), (old) => ({
+        imports: [imp, ...old.imports.filter((x) => x.id !== imp.id)],
       }))
       qc.setQueryData(pageKeys.import(mailboxId, imp.id), imp)
       setPassword("")
@@ -426,8 +428,8 @@ function MboxImport() {
       )) as MailImport
     },
     onSuccess: (imp) => {
-      qc.setQueryData<ImportList>(pageKeys.imports(mailboxId), (old) => ({
-        imports: [imp, ...(old?.imports ?? [])],
+      changeLoaded<ImportList>(qc, pageKeys.imports(mailboxId), (old) => ({
+        imports: [imp, ...old.imports.filter((x) => x.id !== imp.id)],
       }))
       qc.setQueryData(pageKeys.import(mailboxId, imp.id), imp)
       navigate({ to: "/mail/$mailboxId/imports/$importId", params: { mailboxId, importId: imp.id } })
