@@ -301,6 +301,21 @@ describe("/v1/mailboxes", () => {
     )
       .bind(`exp_${crypto.randomUUID()}`, sam.id, Date.now())
       .run()
+    // One message goes and another comes: the counts match again, but the export doesn't have the new one.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await stub.deliver(delivery({ id: "inb_newer" }))
+    await stub.purge(["inb_keepme"])
+    expect(await stub.count()).toBe(1)
+    expect(await json(await admin(`/v1/mailboxes/${sam.id}`, { method: "DELETE" }))).toMatchObject({
+      reason: "no-recent-export",
+    })
+    expect(await stub.count()).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await env.DB.prepare(
+      "insert into mailbox_exports (id, mailbox_id, status, format, r2_key, message_count, size, completed_at) values (?, ?, 'complete', 'mbox', 'exports/y.mbox', 1, 10, ?)",
+    )
+      .bind(`exp_${crypto.randomUUID()}`, sam.id, Date.now())
+      .run()
     expect((await admin(`/v1/mailboxes/${sam.id}`, { method: "DELETE" })).status).toBe(200)
     expect(await stub.count()).toBe(0)
     expect((await admin(`/v1/mailboxes/${sam.id}`)).status).toBe(404)

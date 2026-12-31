@@ -278,6 +278,16 @@ export class MailboxDO extends DurableObject<Env> {
     this.store.migrate()
   }
 
+  /**
+   * Erases the mailbox unless it holds mail stored after `through`, in one step, so a message arriving
+   * while someone removes the mailbox is kept. Says whether it erased.
+   */
+  async eraseStoredBy(through: number): Promise<boolean> {
+    if (this.store.storedAfter(through)) return false
+    await this.erase()
+    return true
+  }
+
   /** Files one message. Idempotent on `delivery.id`: a retried delivery reports `stored: false`. */
   async deliver(delivery: InboundDelivery, filing?: Folder | FilingOptions) {
     return await this.apply(this.store.deliver(delivery, filing))
