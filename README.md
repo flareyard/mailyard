@@ -62,12 +62,13 @@ bun run deploy
 
 `bun run deploy` (`scripts/deploy.ts`) does the whole first deploy, and is safe to run again:
 
-1. Builds the web app.
-2. Creates any queue `wrangler.jsonc` names that doesn't exist, with its dead-letter queue.
-3. Deploys the Worker. Wrangler provisions the `mailyard` D1 database and the `mailyard-store` bucket by name. `wrangler.jsonc` has no resource ids, so don't commit any ids Wrangler writes back.
-4. Applies the D1 migrations.
-5. Sets `UNSUBSCRIBE_KEY`, `WEBHOOK_SIGNING_KEY` and `FILE_SIGNING_KEY` if they're missing. Each is a fresh random value piped straight to Wrangler, never printed or saved. If Wrangler can't say which are set, the deploy stops rather than replace a key in use.
-6. Prints a one-time **claim link** (`/claim#token=…`) while nobody has claimed the workspace. Open it, name the workspace and yourself, and you're its owner, signed in. No admin key is pasted. `bun run claim-link https://<your address>` prints a new link and voids the old one.
+1. Checks the account. Wrangler connects the Worker to a database and a bucket by name, so if Mailyard isn't deployed there yet and a `mailyard` D1 database with tables or a `mailyard-store` bucket already exists, the deploy stops before changing anything. `bun run deploy --use-existing` uses them on purpose, or finishes a first deploy that failed partway.
+2. Builds the web app.
+3. Creates any queue `wrangler.jsonc` names that doesn't exist, with its dead-letter queue.
+4. Deploys the Worker. Wrangler provisions the `mailyard` D1 database and the `mailyard-store` bucket by name. `wrangler.jsonc` has no resource ids, so don't commit any ids Wrangler writes back.
+5. Applies the D1 migrations.
+6. Sets `UNSUBSCRIBE_KEY`, `WEBHOOK_SIGNING_KEY` and `FILE_SIGNING_KEY` if they're missing. Each is a fresh random value piped straight to Wrangler, never printed or saved. If Wrangler can't say which are set, the deploy stops rather than replace a key in use.
+7. Prints a one-time **claim link** (`/claim#token=…`) while nobody has claimed the workspace. Open it, name the workspace and yourself, and you're its owner, signed in. No admin key is pasted. `bun run claim-link https://<your address>` prints a new link and voids the old one.
 
 **Locked out?** Sign-in links are emailed, so a workspace whose sending isn't set up, or whose owner has lost that inbox, has no way in from the browser. `bun run owner-link https://<your address>` prints a one-time sign-in link for the owner, good for 15 minutes. It needs Wrangler signed in to the account Mailyard runs in, and leaves an entry in the audit log.
 

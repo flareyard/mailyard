@@ -6,6 +6,7 @@ import { defineConfig } from "vitest/config"
 /** Pure functions (sender mapping, retry policy, email blocks) don't need the Workers runtime. */
 const UNIT = [
   "test/kit/**/*.test.ts",
+  "test/deploy/**/*.test.ts",
   "test/templates/kit.test.ts",
   "test/templates/library.test.ts",
   "test/d1Params.test.ts",

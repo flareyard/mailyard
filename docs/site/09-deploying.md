@@ -25,6 +25,10 @@ bun run deploy
 
 That builds the web app, creates the queues, deploys the Worker (Wrangler makes the database and bucket), applies the migrations and sets the signing secrets. It is safe to run again. It ends by printing a one-time claim link: open it, name the workspace and yourself, and you're the owner, signed in. `bun run claim-link https://<your address>` prints a new one.
 
+### If the account already has Mailyard's database or bucket
+
+A first deploy connects to a D1 database named `mailyard` and an R2 bucket named `mailyard-store`. If Mailyard isn't deployed in the account but that database has tables, or that bucket exists, `bun run deploy` stops before changing anything and says what it found. To use them on purpose, or to finish a first deploy that failed partway, run `bun run deploy --use-existing`. To start empty, export what you want to keep, remove them, and deploy again.
+
 ### If you're locked out
 
 Sign-in links arrive by email. If sending isn't set up yet, or the owner can't read that inbox, print a link instead:
