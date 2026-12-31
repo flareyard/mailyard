@@ -16,6 +16,7 @@ import {
   Sender,
   validate,
 } from "../kit/index.ts"
+import { SEND_UNCONFIRMED } from "../mailbox/types.ts"
 import { Database, queryIn } from "../services/Database.ts"
 import { Governor } from "../services/Governor.ts"
 import { Mailboxes } from "../services/Mailboxes.ts"
@@ -500,20 +501,25 @@ export const attempt = Effect.fn("outbox.attempt")(function* (
   )
 
   if (outcome._tag === "Success") {
-    yield* database.query("messagesOut.sent", (db) =>
-      db
-        .update(messagesOut)
-        .set({
-          status: "sent",
-          cfMessageId: outcome.success.messageId,
-          attempts,
-          error: null,
-          nextAttemptAt: null,
-          updatedAt: now,
-        })
-        .where(eq(messagesOut.id, id))
-        .run(),
-    )
+    yield* database
+      .query("messagesOut.sent", (db) =>
+        db
+          .update(messagesOut)
+          .set({
+            status: "sent",
+            cfMessageId: outcome.success.messageId,
+            attempts,
+            error: null,
+            nextAttemptAt: null,
+            updatedAt: now,
+          })
+          .where(eq(messagesOut.id, id))
+          .run(),
+      )
+      .pipe(
+        // The email is out: this row is what stops it going twice, so a passing database fault is ridden out.
+        Effect.retry({ schedule: Schedule.exponential("200 millis").pipe(Schedule.jittered), times: 5 }),
+      )
     const stream = yield* database.query("messagesOut.stream", (db) =>
       db
         .select({
@@ -684,6 +690,78 @@ export const countByStatus = Effect.fn("outbox.countByStatus")(function* () {
   )
 })
 
+/** Past this, no attempt can still be running on a `queued` row: one attempt is three tries in a request. */
+const ATTEMPT_MS = 5 * 60_000
+
+/** Another run holds this send, or did a moment ago: look again later. */
+export class SendInProgress extends Schema.TaggedError<SendInProgress>()("SendInProgress", {
+  key: Schema.String,
+}) {}
+
+const envelopeCopy = Effect.fn("outbox.envelopeCopy")(function* (key: string | null) {
+  if (!key) return null
+  const blob = yield* (yield* BlobStore).get(key)
+  return Option.isNone(blob) ? null : decodeRendered(new TextDecoder().decode(blob.value.body))
+})
+
+/** Recipients still `queued` move with the message once it's accepted or refused as a whole. */
+const settleRecipients = (id: string, status: "sent" | "deferred" | "failed" | "rejected") =>
+  Effect.gen(function* () {
+    yield* (yield* Database).query("messageRecipients.sent", (db) =>
+      db
+        .update(messageRecipients)
+        .set({ status, at: Date.now() })
+        .where(and(eq(messageRecipients.messageId, id), eq(messageRecipients.status, "queued")))
+        .run(),
+    )
+  })
+
+/**
+ * What became of an earlier run of the same mailbox send, or null when there was none. A row past
+ * `queued` was accepted or refused, so the caller finishes from there and never sends. A row still
+ * `queued` means the run broke while Email Service had the message: `unconfirmed`, because nothing can
+ * say whether it went. That row is closed as failed, once, and a person decides.
+ */
+export const priorMailboxSend = Effect.fn("outbox.priorMailboxSend")(function* (
+  key: string,
+  now = Date.now(),
+) {
+  const database = yield* Database
+  const row = yield* database.query("messagesOut.mailboxByKey", (db) =>
+    db.select().from(messagesOut).where(eq(messagesOut.idempotencyKey, key)).get(),
+  )
+  if (!row) return null
+  if (row.status === "queued") {
+    if (now - row.createdAt < ATTEMPT_MS) return yield* new SendInProgress({ key })
+    const closed = yield* database.query("messagesOut.unconfirmed", (db) =>
+      db
+        .update(messagesOut)
+        .set({ status: "failed", error: SEND_UNCONFIRMED, updatedAt: now })
+        .where(and(eq(messagesOut.id, row.id), eq(messagesOut.status, "queued")))
+        .returning({ id: messagesOut.id })
+        .get(),
+    )
+    // It settled between the read and the write: look again.
+    if (!closed) return yield* new SendInProgress({ key })
+    yield* settleRecipients(row.id, "failed")
+    return { outcome: "refused" as const, error: SEND_UNCONFIRMED }
+  }
+  if (row.status === "rejected" || row.status === "failed") {
+    // Refused at the first attempt. A deferred send that failed later was already filed, and is resumed.
+    const filed = row.attempts > 1
+    if (!filed) return { outcome: "refused" as const, error: row.error ?? row.status }
+  }
+  yield* settleRecipients(row.id, row.status === "deferred" ? "deferred" : "sent")
+  return {
+    outcome: "accepted" as const,
+    status: row.status,
+    cfMessageId: row.cfMessageId,
+    sentCopyId: row.mailboxMessageId,
+    /** The message as it went out, for who it was addressed to (suppressed people left out). */
+    sent: yield* envelopeCopy(row.renderedKey),
+  }
+})
+
 /**
  * Sends one message from a mailbox: To, Cc and Bcc together, recorded in `messages_out` under the
  * `mailbox` stream with the sent copy's id, so delivery events and retries work as for any send.
@@ -696,6 +774,8 @@ export const sendFromMailbox = Effect.fn("outbox.sendFromMailbox")(function* (in
   readonly sentCopyId: string | null
   readonly apiKeyId: string | null
   readonly message: Outgoing
+  /** Names this send, so a second run of the same job can't make a second email; see `priorMailboxSend`. */
+  readonly idempotencyKey?: string | undefined
   /** Opens and clicks to track on this message, as its sender chose; the sent copy is never instrumented. */
   readonly track?:
     | { readonly opens: boolean; readonly clicks: boolean; readonly origin: string | null }
@@ -740,25 +820,36 @@ export const sendFromMailbox = Effect.fn("outbox.sendFromMailbox")(function* (in
   const trackOrigin = wants ? trackingOrigin(yield* getCompliance(), wants.origin ?? "") : ""
   const tracked = Boolean(wants && trackOrigin)
   const insert = (status: "queued" | "rejected", error: string | null) =>
-    database.query("messagesOut.insertMailbox", (db) =>
-      db
-        .insert(messagesOut)
-        .values({
-          id,
-          stream: "mailbox",
-          apiKeyId: input.apiKeyId,
-          recipient,
-          sender: input.message.from.email,
-          subject: input.message.subject,
-          renderedKey: renderedKey(id),
-          mailboxId: input.mailboxId,
-          mailboxMessageId: input.sentCopyId,
-          status,
-          error,
-          tracked: status === "queued" && tracked,
-        })
-        .run(),
-    )
+    database
+      .query("messagesOut.insertMailbox", (db) =>
+        db
+          .insert(messagesOut)
+          .values({
+            id,
+            stream: "mailbox",
+            apiKeyId: input.apiKeyId,
+            recipient,
+            sender: input.message.from.email,
+            subject: input.message.subject,
+            renderedKey: renderedKey(id),
+            mailboxId: input.mailboxId,
+            mailboxMessageId: input.sentCopyId,
+            idempotencyKey: input.idempotencyKey ?? null,
+            status,
+            error,
+            tracked: status === "queued" && tracked,
+          })
+          .onConflictDoNothing({ target: messagesOut.idempotencyKey })
+          .returning({ id: messagesOut.id })
+          .get(),
+      )
+      .pipe(
+        // Another run took this key first, and it does the sending.
+        Effect.filterOrFail(
+          (row) => row !== undefined,
+          () => new SendInProgress({ key: input.idempotencyKey ?? id }),
+        ),
+      )
   // Who it goes to, one row each, so each recipient's delivery can be shown (HAL-3408).
   const seedRecipients = (status: "queued" | "suppressed") =>
     Effect.gen(function* () {
@@ -831,21 +922,13 @@ export const sendFromMailbox = Effect.fn("outbox.sendFromMailbox")(function* (in
     new TextEncoder().encode(encodeRendered(outgoing)),
     "application/json",
   )
-  yield* insert("queued", null)
+  // The row comes last before the send: from here a run that dies leaves the outcome unknown.
   yield* seedRecipients("queued")
+  yield* insert("queued", null)
   const status = yield* attempt(id, outgoing, 0)
   yield* counted("mailbox")(status)
   // Accepted (or refused) as a whole: every recipient still queued moves with it.
-  yield* database.query("messageRecipients.sent", (db) =>
-    db
-      .update(messageRecipients)
-      .set({
-        status: status === "sent" ? "sent" : status === "deferred" ? "deferred" : status,
-        at: Date.now(),
-      })
-      .where(and(eq(messageRecipients.messageId, id), eq(messageRecipients.status, "queued")))
-      .run(),
-  )
+  yield* settleRecipients(id, status)
   const row = yield* database.query("messagesOut.cfId", (db) =>
     db
       .select({ cfMessageId: messagesOut.cfMessageId, error: messagesOut.error })

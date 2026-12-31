@@ -36,6 +36,9 @@ const BLOCKED: Record<string, { title: string; body: string }> = {
   },
 }
 
+/** Mailyard lost track of a send partway (SEND_UNCONFIRMED in src/mailbox/types.ts): it may have arrived. */
+export const unconfirmed = (error: string | null) => error?.startsWith("Mailyard couldn't confirm") ?? false
+
 export function DraftsView({ status }: { status: "draft" | "scheduled" }) {
   const mail = useMail()
   const { mailboxId } = mail
@@ -194,7 +197,7 @@ function DraftRow({ d, current, onOpen }: { d: Draft; current: boolean; onOpen: 
             {d.blockedReason || d.lastError ? (
               <span className="pill pill-fail" style={{ height: 20 }}>
                 <span className="dot" />
-                Not sent
+                {unconfirmed(d.lastError) ? "Not confirmed" : "Not sent"}
               </span>
             ) : d.status === "scheduled" && sendAt ? (
               <span className="ltag">Sends {utcStamp(sendAt).replace(" UTC", "")} UTC</span>
@@ -371,7 +374,7 @@ function DraftReader({ d, status }: { d: Draft; status: "draft" | "scheduled" })
             <div className="callout callout-error" role="alert">
               <Icon name="warn" />
               <span>
-                <b>It didn’t send.</b> {d.lastError}
+                <b>{unconfirmed(d.lastError) ? "It may have been sent." : "It didn’t send."}</b> {d.lastError}
               </span>
             </div>
           ) : d.status === "scheduled" && sendAt ? (

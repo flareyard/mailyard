@@ -351,3 +351,7 @@ export const nearestLabelColor = (hex: string): LabelColor => {
   }
   return best
 }
+
+/** Why a draft came back when Mailyard can't tell whether its email went out: never sent again on its own. */
+export const SEND_UNCONFIRMED =
+  "Mailyard couldn't confirm this message went out, so it wasn't tried again. It may have arrived: check with the recipient before sending it again."

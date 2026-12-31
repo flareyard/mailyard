@@ -1,3 +1,4 @@
+import { SEND_UNCONFIRMED } from "./types.ts"
 /**
  * The mailbox's SQLite schema, one entry per version, applied in order inside the Durable Object's
  * constructor. Never edit a shipped entry: append a new one. `after` runs in the same transaction,
@@ -245,5 +246,12 @@ export const MAILBOX_MIGRATIONS: ReadonlyArray<MailboxMigration> = [
     // rebuilds threads with today's columns, so on an old mailbox the column already exists by here.
     statements: [],
     after: "threadColumns",
+  },
+  {
+    statements: [
+      // A draft handed to the sender is now checked on (kind 'handoff' in `schedule`). One already stuck
+      // in 'due' predates that, and nothing says whether it went: it comes back to its author.
+      `UPDATE drafts SET status = 'draft', send_at = NULL, last_error = '${SEND_UNCONFIRMED.replaceAll("'", "''")}' WHERE status = 'due'`,
+    ],
   },
 ]

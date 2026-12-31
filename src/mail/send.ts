@@ -7,7 +7,7 @@ import { alerts, domains, mailboxes, suppressions } from "../db/schema.ts"
 import { checkSend, holdSend } from "../domain/agents.ts"
 import type { Caller } from "../domain/apiKeys.ts"
 import { canSendAs } from "../domain/mailboxes.ts"
-import { sendFromMailbox } from "../domain/outbox.ts"
+import { priorMailboxSend, sendFromMailbox } from "../domain/outbox.ts"
 import { htmlToText } from "../domain/render.ts"
 import { NO_AUTH_RESULTS } from "../inbound/auth.ts"
 import { sha256Hex, snippetOf } from "../inbound/parse.ts"
@@ -354,10 +354,16 @@ const prepare = Effect.fn("mail.prepare")(function* (
   return { message, linked, attached } satisfies Prepared
 })
 
+/** Names one press of Send: the draft and the time it was set to go. Trying again later keeps both. */
+const sendKeyOf = (draft: Draft) => `draft:${draft.id}:${draft.sendAt ?? 0}`
+
 /**
  * The mailbox-send queue's consumer: sends a draft the alarm marked due, files the sent copy into its
  * thread (a real `.eml` in R2, Email Service's Message-ID when it gave one), marks the original
  * answered, and deletes the draft. A send that fails for good puts the draft back with the reason.
+ *
+ * The queue delivers a job at least once, and any step after the send can break. So the send has a key:
+ * a run that finds it already sent skips to the filing, whose steps can all be repeated.
  */
 export const dispatchDraft = Effect.fn("mail.dispatchDraft")(function* (job: MailboxSendJob) {
   const draft = yield* callMailbox(job.mailboxId, (stub) => stub.draft(job.draftId))
@@ -373,10 +379,18 @@ export const dispatchDraft = Effect.fn("mail.dispatchDraft")(function* (job: Mai
   }
   const fromAddress = draft.from ?? mailbox.address
   // Checked again as it goes: the quota or the domain may have changed while it waited.
-  const blocked = yield* sendBlock({
-    from: fromAddress,
-    recipients: [...draft.to, ...draft.cc, ...draft.bcc].map((p) => p.address),
-  })
+  const key = sendKeyOf(draft)
+  const prior = yield* priorMailboxSend(key)
+  if (prior?.outcome === "refused") {
+    yield* callMailbox(job.mailboxId, (stub) => stub.failDraft(job.draftId, prior.error))
+    return "failed" as const
+  }
+  const blocked = prior
+    ? null
+    : yield* sendBlock({
+        from: fromAddress,
+        recipients: [...draft.to, ...draft.cc, ...draft.bcc].map((p) => p.address),
+      })
   if (blocked) {
     yield* callMailbox(job.mailboxId, (stub) => stub.failDraft(job.draftId, blocked.message, blocked.reason))
     return "failed" as const
@@ -388,28 +402,58 @@ export const dispatchDraft = Effect.fn("mail.dispatchDraft")(function* (job: Mai
   const prepared = yield* prepare(draft, from, job.origin).pipe(Effect.result)
   if (prepared._tag === "Failure") {
     const failure = prepared.failure
+    // Storage being down says nothing about the message: the queue tries again.
+    if (failure._tag === "BlobStoreError") return yield* failure
     const reason = failure._tag === "SendInvalid" ? failure.message : `${failure._tag}`
     yield* callMailbox(job.mailboxId, (stub) => stub.failDraft(job.draftId, reason))
     return "failed" as const
   }
-  const ids = crypto.randomUUID().replace(/-/g, "")
-  const sentCopyId = `snt_${Date.now().toString(36)}${ids.slice(0, 16)}`
-  const sent = yield* sendFromMailbox({
-    mailboxId: job.mailboxId,
-    sentCopyId,
-    apiKeyId: null,
-    message: prepared.success.message,
-    track: draft.track ? { ...draft.track, origin: job.origin } : undefined,
-  }).pipe(Effect.result)
-  if (sent._tag === "Failure" || sent.success.status === "failed" || sent.success.status === "rejected") {
-    const reason =
-      sent._tag === "Failure"
-        ? `${sent.failure._tag}${"reason" in sent.failure ? `: ${String(sent.failure.reason)}` : ""}`
-        : (sent.success.error ?? sent.success.status)
-    yield* callMailbox(job.mailboxId, (stub) => stub.failDraft(job.draftId, reason))
-    return "failed" as const
+  const newCopyId = () =>
+    `snt_${Date.now().toString(36)}${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`
+  const sentCopyId = prior?.sentCopyId ?? newCopyId()
+  let outcome: { readonly status: string; readonly cfMessageId: string | null; readonly message: Outgoing }
+  if (prior) {
+    // Already out: the draft can't have changed since, so its copy is the draft as addressed then.
+    const { cc: _cc, bcc: _bcc, ...rest } = prepared.success.message
+    const sent = prior.sent
+    outcome = {
+      status: prior.status,
+      cfMessageId: prior.cfMessageId,
+      message: sent
+        ? {
+            ...rest,
+            to: sent.to,
+            ...(sent.cc ? { cc: sent.cc } : {}),
+            ...(sent.bcc ? { bcc: sent.bcc } : {}),
+          }
+        : prepared.success.message,
+    }
+  } else {
+    const sent = yield* sendFromMailbox({
+      mailboxId: job.mailboxId,
+      sentCopyId,
+      apiKeyId: null,
+      message: prepared.success.message,
+      idempotencyKey: key,
+      track: draft.track ? { ...draft.track, origin: job.origin } : undefined,
+    }).pipe(Effect.result)
+    // Only a message that can't be built is the draft's fault. Anything else is retried by the queue.
+    if (
+      sent._tag === "Failure" &&
+      sent.failure._tag !== "InvalidMessage" &&
+      sent.failure._tag !== "TrackingKeyMissing"
+    )
+      return yield* sent.failure
+    if (sent._tag === "Failure" || sent.success.status === "failed" || sent.success.status === "rejected") {
+      const reason =
+        sent._tag === "Failure"
+          ? `${sent.failure._tag}${"reason" in sent.failure ? `: ${String(sent.failure.reason)}` : ""}`
+          : (sent.success.error ?? sent.success.status)
+      yield* callMailbox(job.mailboxId, (stub) => stub.failDraft(job.draftId, reason))
+      return "failed" as const
+    }
+    outcome = sent.success
   }
-  const outcome = sent.success
   const message = outcome.message
   // The sender's own copy: Bcc kept, so the sent folder shows who was blind-copied.
   const raw = buildMime(message, { messageId: outcome.cfMessageId, bccInHeaders: true })
@@ -465,8 +509,6 @@ export const dispatchDraft = Effect.fn("mail.dispatchDraft")(function* (job: Mai
       r2Key: a.storedKey,
     })),
   }
-  // Sent: the uploads' content-addressed copies are now the only ones needed.
-  for (const a of prepared.success.attached) if (a.storedKey !== a.key) yield* store.delete(a.key)
   yield* callMailbox(job.mailboxId, (stub) => stub.deliver(copy, "sent"))
   if (draft.sourceMessageId && draft.replyMode && draft.replyMode !== "forward") {
     yield* callMailbox(job.mailboxId, (stub) =>
@@ -474,5 +516,12 @@ export const dispatchDraft = Effect.fn("mail.dispatchDraft")(function* (job: Mai
     ).pipe(Effect.catchTag("MailboxRefused", () => Effect.void))
   }
   yield* callMailbox(job.mailboxId, (stub) => stub.deleteDraft(job.draftId))
+  // Filed and the draft gone: the uploads' content-addressed copies are the only ones needed. Last,
+  // because a retry prepares the message from the uploads again.
+  for (const a of prepared.success.attached)
+    if (a.storedKey !== a.key)
+      yield* store
+        .delete(a.key)
+        .pipe(Effect.catchCause((cause) => Effect.logWarning(`mail: upload ${a.key} not removed`, cause)))
   return outcome.status
 })

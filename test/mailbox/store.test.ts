@@ -396,7 +396,10 @@ describe("drafts and the schedule", () => {
     expect(await box.draft(draft.id)).toMatchObject({ status: "due" })
     expect(await box.drafts({ status: "due" })).toHaveLength(1)
     expect(await codeOf(box.saveDraft({ id: draft.id, subject: "Changed" }))).toBe("draft_locked")
-    expect(await box.alarmAt()).toBeNull()
+    // Handed over: the next alarm checks that the send finished.
+    const check = (await box.alarmAt()) ?? 0
+    expect(check - Date.now()).toBeGreaterThan(25 * 60_000)
+    expect(check - Date.now()).toBeLessThanOrEqual(30 * 60_000)
   })
 
   it("snoozes a thread out of the inbox and the alarm brings it back on top, unread", async () => {
