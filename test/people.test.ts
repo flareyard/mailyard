@@ -1,5 +1,6 @@
 import { env, exports } from "cloudflare:workers"
 import { describe, expect, it } from "vitest"
+import { localMailKey } from "../src/layers.ts"
 import { installDohFixture } from "./dns.ts"
 import { ADMIN, call, createKey, json } from "./helpers.ts"
 
@@ -30,15 +31,15 @@ const cookieOf = (res: Response) => {
   return `${COOKIE}=${token}`
 }
 
-/** The last system mail to an address: its subject and HTML, read from the stored copy. */
+/** The last system mail to an address: its row, and its HTML as the in-memory sender took it. */
 const lastMailTo = async (email: string) => {
   const row = await env.DB.prepare(
-    "select id, subject, rendered_key as key, stream, contact_id as contactId from messages_out where recipient = ? order by created_at desc, rowid desc limit 1",
+    "select id, subject, stream, contact_id as contactId from messages_out where recipient = ? order by created_at desc, rowid desc limit 1",
   )
     .bind(email)
-    .first<{ id: string; subject: string; key: string; stream: string; contactId: string | null }>()
+    .first<{ id: string; subject: string; stream: string; contactId: string | null }>()
   if (!row) return null
-  const blob = await env.STORE.get(row.key)
+  const blob = await env.STORE.get(localMailKey(email))
   const message = JSON.parse((await blob?.text()) ?? "{}") as { html?: string; from?: { email: string } }
   return { ...row, html: message.html ?? "", from: message.from?.email ?? null }
 }

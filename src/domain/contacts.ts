@@ -19,7 +19,14 @@ import {
   topics,
 } from "../db/schema.ts"
 import { BlobStore, Ids } from "../kit/index.ts"
+import {
+  membershipsOf as mailboxesOf,
+  readableInbound,
+  readableSent,
+  seesAllMailboxes,
+} from "../mail/access.ts"
 import { chunksOf, D1_MAX_PARAMS, Database, queryIn } from "../services/Database.ts"
+import type { Caller } from "./apiKeys.ts"
 import { recordAudit } from "./audit.ts"
 import { sha256 } from "./crypto.ts"
 import { emitSafely } from "./webhooks.ts"
@@ -491,7 +498,8 @@ export type TimelineItem =
 /**
  * Everything that happened to a contact, newest first (HAL-3422): tracked events, mail sent to them
  * and what happened to it, subscription changes and the consent on record, mail they sent in, and the
- * automations they went through. Paged by time across all of them; `kinds` narrows it.
+ * automations they went through. Paged by time across all of them; `kinds` narrows it. Mailbox mail
+ * shows only to callers who can read that mailbox.
  */
 export const contactTimeline = Effect.fn("contacts.timeline")(function* (
   id: string,
@@ -500,9 +508,16 @@ export const contactTimeline = Effect.fn("contacts.timeline")(function* (
     readonly limit?: number | undefined
     readonly kind?: string | undefined
   },
+  caller: Caller,
 ) {
   const database = yield* Database
   const contact = yield* findContact(id)
+  // Mail to and from a mailbox the caller hasn't been given stays out, and so does its delivery trail.
+  const sentToo = readableSent(caller)
+  const eventsToo = sentToo
+    ? sql`not exists (select 1 from ${messagesOut} where ${messagesOut.id} = json_extract(${events.data}, '$.messageId') and (${sentToo}) is not true)`
+    : undefined
+  const mine = seesAllMailboxes(caller) ? undefined : yield* mailboxesOf(caller)
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200)
   const cursor = options.cursor ? yield* decodeCursor(options.cursor) : undefined
   const before = cursor ? Number(cursor.value) : Number.MAX_SAFE_INTEGER
@@ -531,6 +546,7 @@ export const contactTimeline = Effect.fn("contacts.timeline")(function* (
                 and(
                   eq(events.contactId, id),
                   olderThan(events.at, events.id),
+                  eventsToo,
                   emailEvents === undefined
                     ? undefined
                     : emailEvents
@@ -552,6 +568,7 @@ export const contactTimeline = Effect.fn("contacts.timeline")(function* (
                 and(
                   or(eq(messagesOut.contactId, id), eq(messagesOut.recipient, contact.email)),
                   olderThan(messagesOut.createdAt, messagesOut.id),
+                  sentToo,
                 ),
               )
               .orderBy(desc(messagesOut.createdAt), desc(messagesOut.id))
@@ -591,6 +608,7 @@ export const contactTimeline = Effect.fn("contacts.timeline")(function* (
                 and(
                   eq(inboundMessages.fromAddress, contact.email),
                   olderThan(inboundMessages.receivedAt, inboundMessages.id),
+                  readableInbound(caller),
                 ),
               )
               .orderBy(desc(inboundMessages.receivedAt), desc(inboundMessages.id))
@@ -632,7 +650,8 @@ export const contactTimeline = Effect.fn("contacts.timeline")(function* (
         .orderBy(asc(inboundDeliveries.at))
         .all(),
     )
-    for (const row of rows) if (!filings.has(row.inboundId)) filings.set(row.inboundId, row)
+    for (const row of rows)
+      if (!filings.has(row.inboundId) && (!mine || mine.has(row.mailboxId))) filings.set(row.inboundId, row)
   }
   const items: Array<TimelineItem> = [
     ...eventRows.flatMap((e): Array<TimelineItem> => {

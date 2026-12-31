@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect"
 import type { Env } from "../Bindings.ts"
+import type { Caller } from "../domain/apiKeys.ts"
 import { engagementStats } from "../domain/engagement.ts"
 import { deferralStats, deliveryStats, providerStats, type Range, volumeStats } from "../domain/insights.ts"
 import { audienceStats, inboundStats } from "../domain/overview.ts"
@@ -43,7 +44,7 @@ export const toCsv = (t: Table) =>
 const RANGES = ["24h", "7d", "30d"] as const
 const STATS_RANGES = ["24h", "7d", "30d", "90d"] as const
 
-const tableFor = (chart: Chart, url: URL) =>
+const tableFor = (chart: Chart, url: URL, caller: Caller) =>
   Effect.gen(function* () {
     const raw = url.searchParams.get("range") ?? "30d"
     const range = ((RANGES as ReadonlyArray<string>).includes(raw) ? raw : "30d") as Range
@@ -164,6 +165,7 @@ const tableFor = (chart: Chart, url: URL) =>
         const r = url.searchParams.get("range") ?? "30d"
         const i = yield* inboundStats(
           ((STATS_RANGES as ReadonlyArray<string>).includes(r) ? r : "30d") as never,
+          caller,
         )
         return {
           columns: ["day", "received", "rejected", "spam"],
@@ -189,7 +191,9 @@ export const handleStatsCsv = async (request: Request, env: Env, chart: string) 
   const refused = refuseUnless(auth.caller, "read", "analytics.read")
   if (refused) return refused
   const url = new URL(request.url)
-  const table = await runtimeFor(env).runPromise(tableFor(chart as Chart, url).pipe(Effect.orDie))
+  const table = await runtimeFor(env).runPromise(
+    tableFor(chart as Chart, url, auth.caller).pipe(Effect.orDie),
+  )
   const range = url.searchParams.get("range") ?? "30d"
   return new Response(toCsv(table), {
     headers: {

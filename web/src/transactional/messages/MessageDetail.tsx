@@ -647,8 +647,9 @@ function Rendered({ m }: { m: Detail }) {
             </span>
             <h3>No stored copy</h3>
             <p>
-              Mailyard didn’t keep the rendered body for this message, so only its trail and headers are
-              shown.
+              {m.stream === "system"
+                ? "Mailyard doesn’t show the body of its own mail to people, so only the message’s trail is shown."
+                : "Mailyard didn’t keep the rendered body for this message, so only its trail and headers are shown."}
             </p>
           </div>
         )}

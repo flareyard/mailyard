@@ -172,7 +172,7 @@ export const ContactsHandlers = HttpApiBuilder.group(
       ),
       timeline: p(({ params, query }) =>
         requireScope("read", "contacts.read").pipe(
-          Effect.andThen(contactTimeline(params.id, query)),
+          Effect.flatMap((caller) => contactTimeline(params.id, query, caller)),
           audienceErrors,
         ),
       ),

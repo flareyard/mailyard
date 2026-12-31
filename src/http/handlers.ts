@@ -25,7 +25,7 @@ import {
 import { track } from "../domain/events.ts"
 import { claim, complete, release } from "../domain/idempotency.ts"
 import { sentHeaders } from "../domain/messageRaw.ts"
-import { decodeRendered, sendTransactional } from "../domain/outbox.ts"
+import { bodyIsReadable, decodeRendered, sendTransactional } from "../domain/outbox.ts"
 import { allowedRoles, can, type Permission } from "../domain/permissions.ts"
 import { resolveSession, SESSION_COOKIE } from "../domain/sessions.ts"
 import type { SecretBox, WebhookQueue } from "../domain/webhooks.ts"
@@ -33,6 +33,7 @@ import { refuseWhileDeleting } from "../domain/workspaceDeletion.ts"
 import type { ImapConnector } from "../imports/importer.ts"
 import type { InboundQueue } from "../inbound/pipeline.ts"
 import { BlobStore, type Ids, type Sender } from "../kit/index.ts"
+import { readableSent } from "../mail/access.ts"
 import { grantForKey, revokeGrant } from "../oauth/grants.ts"
 import { linkOrigin } from "../public/origin.ts"
 import type { Assistant } from "../services/Assistant.ts"
@@ -571,7 +572,7 @@ export const MessagesHandlers = HttpApiBuilder.group(
     return handlers.handleAll({
       list: p(({ query }) =>
         Effect.gen(function* () {
-          yield* requireScope("read", "analytics.read")
+          const caller = yield* requireScope("read", "analytics.read")
           const limit = query.limit ?? 50
           const [cursorAt, cursorId] = query.cursor ? query.cursor.split(":") : []
           const rows = yield* database
@@ -581,6 +582,7 @@ export const MessagesHandlers = HttpApiBuilder.group(
                 .from(messagesOut)
                 .where(
                   and(
+                    readableSent(caller),
                     query.status ? eq(messagesOut.status, query.status) : undefined,
                     query.recipient ? eq(messagesOut.recipient, query.recipient.toLowerCase()) : undefined,
                     query.stream ? eq(messagesOut.stream, query.stream) : undefined,
@@ -621,14 +623,21 @@ export const MessagesHandlers = HttpApiBuilder.group(
       ),
       get: p(({ params }) =>
         Effect.gen(function* () {
-          yield* requireScope("read", "analytics.read")
+          const caller = yield* requireScope("read", "analytics.read")
           const row = yield* database
             .query("messages.get", (db) =>
-              db.select().from(messagesOut).where(eq(messagesOut.id, params.id)).get(),
+              db
+                .select()
+                .from(messagesOut)
+                .where(and(eq(messagesOut.id, params.id), readableSent(caller)))
+                .get(),
             )
             .pipe(Effect.orDie)
           if (!row) return yield* new NotFound({ message: `Message ${params.id} not found.` })
-          const blob = row.renderedKey ? yield* store.get(row.renderedKey).pipe(Effect.orDie) : Option.none()
+          const blob =
+            row.renderedKey && bodyIsReadable(row.stream)
+              ? yield* store.get(row.renderedKey).pipe(Effect.orDie)
+              : Option.none()
           const rendered = Option.match(blob, {
             onNone: () => null,
             onSome: ({ body }) => {

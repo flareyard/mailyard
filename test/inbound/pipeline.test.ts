@@ -463,14 +463,14 @@ describe("events and the ledger API", () => {
     await call(`/v1/webhooks/${endpointId}`, { method: "DELETE", key: ADMIN })
   })
 
-  it("lists and reads the ledger with a read key; reprocess needs admin", async () => {
+  it("lists and reads the whole ledger with an admin key; a read key without a mailbox sees none of it", async () => {
     const d = await domain()
     await d.mailbox("sam")
     const filed = await deliver(simpleMessage({ subject: "Listed" }), `sam@${d.name}`)
     const bounced = await deliver(simpleMessage({}), `ghost@${d.name}`)
     const reader = (await createKey("secret", ["read"])).key
 
-    const list = await call("/v1/inbound?status=rejected&limit=200", { key: reader })
+    const list = await call("/v1/inbound?status=rejected&limit=200", { key: ADMIN })
     expect(list.status).toBe(200)
     const page = await json<{ messages: Array<{ id: string; status: string }>; nextCursor: string | null }>(
       list,
@@ -478,21 +478,23 @@ describe("events and the ledger API", () => {
     expect(page.messages.every((m) => m.status === "rejected")).toBe(true)
     expect(page.messages.map((m) => m.id)).toContain(idOf(bounced.outcome))
 
-    const one = await call(`/v1/inbound/${idOf(filed.outcome)}`, { key: reader })
+    const one = await call(`/v1/inbound/${idOf(filed.outcome)}`, { key: ADMIN })
     expect(await json(one)).toMatchObject({ status: "filed", subject: "Listed", via: "mailbox", attempts: 1 })
 
     const paged = await json<{ messages: Array<{ id: string }>; nextCursor: string }>(
-      await call("/v1/inbound?limit=1", { key: reader }),
+      await call("/v1/inbound?limit=1", { key: ADMIN }),
     )
     expect(paged.messages).toHaveLength(1)
     const next = await json<{ messages: Array<{ id: string }> }>(
-      await call(`/v1/inbound?limit=1&cursor=${encodeURIComponent(paged.nextCursor)}`, { key: reader }),
+      await call(`/v1/inbound?limit=1&cursor=${encodeURIComponent(paged.nextCursor)}`, { key: ADMIN }),
     )
     expect(next.messages[0]?.id).not.toBe(paged.messages[0]?.id)
 
+    expect(await json(await call("/v1/inbound?limit=1", { key: reader }))).toMatchObject({ messages: [] })
+    expect((await call(`/v1/inbound/${idOf(filed.outcome)}`, { key: reader })).status).toBe(404)
     expect(
       (await call(`/v1/inbound/${idOf(filed.outcome)}/reprocess`, { method: "POST", key: reader })).status,
     ).toBe(403)
-    expect((await call("/v1/inbound/inb_missing", { key: reader })).status).toBe(404)
+    expect((await call("/v1/inbound/inb_missing", { key: ADMIN })).status).toBe(404)
   })
 })

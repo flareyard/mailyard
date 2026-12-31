@@ -1,4 +1,4 @@
-import { and, eq, inArray, notInArray, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schedule from "effect/Schedule"
@@ -91,6 +91,68 @@ export const decodeRendered = (json: string): Outgoing => {
 }
 
 export const renderedKey = (id: string) => `out/${id}.json`
+
+/**
+ * Whether anyone may read a message's stored copy. Mailyard's own mail (`system`) is written to one
+ * person, so no route returns its body, whoever asks.
+ */
+export const bodyIsReadable = (stream: (typeof messagesOut.$inferSelect)["stream"]) => stream !== "system"
+
+/**
+ * Deletes the stored copy of one of Mailyard's own messages. The copy exists only so a deferred send can
+ * be retried. The row forgets its key last, so a delete that fails is found again by `purgeSystemCopies`.
+ */
+const dropSystemCopy = Effect.fn("outbox.dropSystemCopy")(function* (id: string) {
+  const database = yield* Database
+  yield* (yield* BlobStore).delete(renderedKey(id))
+  yield* database.query("messagesOut.dropCopy", (db) =>
+    db
+      .update(messagesOut)
+      .set({ renderedKey: null })
+      .where(and(eq(messagesOut.id, id), eq(messagesOut.stream, "system")))
+      .run(),
+  )
+})
+
+/** After an attempt: the copy goes unless Mailyard will retry from it. The mail itself is already dealt with, so a failure here is logged and left to the sweep. */
+const settleSystemCopy = (id: string, stream: string, status: string) =>
+  stream === "system" && status !== "deferred"
+    ? dropSystemCopy(id).pipe(
+        Effect.catchCause((cause) => Effect.logError(`outbox: could not drop the copy of ${id}`, cause)),
+      )
+    : Effect.void
+
+/** Retries of a deferred send end well inside this; a system copy older than it is never needed again. */
+const SYSTEM_COPY_MS = 24 * 3_600_000
+const SYSTEM_COPIES_PER_SWEEP = 200
+
+/**
+ * The hourly sweep for copies of Mailyard's own mail that outlived their use: ones stored before copies
+ * were dropped, and any whose delete failed. Returns how many it removed.
+ */
+export const purgeSystemCopies = Effect.fn("outbox.purgeSystemCopies")(function* (now = Date.now()) {
+  const database = yield* Database
+  const rows = yield* database.query("messagesOut.systemCopies", (db) =>
+    db
+      .select({ id: messagesOut.id })
+      .from(messagesOut)
+      .where(
+        and(
+          eq(messagesOut.stream, "system"),
+          isNotNull(messagesOut.renderedKey),
+          or(
+            notInArray(messagesOut.status, ["queued", "deferred"]),
+            lt(messagesOut.createdAt, now - SYSTEM_COPY_MS),
+          ),
+        ),
+      )
+      .orderBy(asc(messagesOut.createdAt))
+      .limit(SYSTEM_COPIES_PER_SWEEP)
+      .all(),
+  )
+  yield* Effect.forEach(rows, (row) => dropSystemCopy(row.id), { concurrency: 5, discard: true })
+  return rows.length
+})
 
 const party = (p: Party) => (p.name ? { email: p.email, name: p.name } : { email: p.email })
 
@@ -356,6 +418,7 @@ export const sendBulkMessage = Effect.fn("outbox.sendBulk")(function* (input: {
         .where(eq(messagesOut.idempotencyKey, input.idempotencyKey))
         .get(),
     )
+    yield* settleSystemCopy(id, input.stream, "duplicate")
     return { id: winner?.id ?? id, status: winner?.status ?? "queued", duplicate: true }
   }
   const suppressed = yield* database.query("suppressions.one", (db) =>
@@ -383,9 +446,11 @@ export const sendBulkMessage = Effect.fn("outbox.sendBulk")(function* (input: {
         .where(eq(messagesOut.id, id))
         .run(),
     )
+    yield* settleSystemCopy(id, input.stream, "rejected")
     return { id, status: "rejected" as const, duplicate: false }
   }
   const status = yield* attempt(id, message, 0)
+  yield* settleSystemCopy(id, input.stream, status)
   return { id, status, duplicate: false }
 })
 
@@ -603,6 +668,7 @@ export const retryDeferred = Effect.fn("outbox.retryDeferred")(function* (id: st
   const message = decodeRendered(new TextDecoder().decode(blob.value.body))
   const status = yield* attempt(id, message, row.attempts)
   yield* counted(row.stream)(status)
+  yield* settleSystemCopy(id, row.stream, status)
   return status
 })
 

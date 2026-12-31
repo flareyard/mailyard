@@ -1,13 +1,13 @@
-import { eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import type { Env } from "../Bindings.ts"
 import { messagesOut } from "../db/schema.ts"
 import { rawMessage } from "../domain/messageRaw.ts"
-import { decodeRendered } from "../domain/outbox.ts"
+import { bodyIsReadable, decodeRendered } from "../domain/outbox.ts"
 import { sha256Hex } from "../inbound/parse.ts"
 import { BlobStore, Ids } from "../kit/index.ts"
-import { type Access, requireMailbox } from "../mail/access.ts"
+import { type Access, readableSent, requireMailbox } from "../mail/access.ts"
 import { verifyFileToken } from "../mail/files.ts"
 import { callMailbox } from "../mail/rpc.ts"
 import { Database } from "../services/Database.ts"
@@ -130,15 +130,17 @@ export const handleMessageRaw = async (request: Request, env: Env, messageId: st
             renderedKey: messagesOut.renderedKey,
             cfMessageId: messagesOut.cfMessageId,
             createdAt: messagesOut.createdAt,
+            stream: messagesOut.stream,
           })
           .from(messagesOut)
-          .where(eq(messagesOut.id, messageId))
+          .where(and(eq(messagesOut.id, messageId), readableSent(auth.caller)))
           .get(),
       )
     }).pipe(Effect.orElseSucceed(() => undefined)),
   )
   if (!row) return problem(404, `Message ${messageId} not found.`)
-  const stored = row.renderedKey ? await blob(env, row.renderedKey) : Option.none()
+  const stored =
+    row.renderedKey && bodyIsReadable(row.stream) ? await blob(env, row.renderedKey) : Option.none()
   if (Option.isNone(stored)) return problem(404, "The copy of this message is no longer stored.")
   const message = decodeRendered(new TextDecoder().decode(stored.value.body))
   return serve(rawMessage(message, row), "message/rfc822", "attachment", `${messageId}.eml`)

@@ -18,7 +18,7 @@ export const OverviewHandlers = HttpApiBuilder.group(
       ),
       inbound: p(({ query }) =>
         requireScope("read", "analytics.read").pipe(
-          Effect.andThen(inboundStats(query.range ?? "7d")),
+          Effect.flatMap((caller) => inboundStats(query.range ?? "7d", caller)),
           Effect.catchTag("DatabaseError", Effect.die),
         ),
       ),
