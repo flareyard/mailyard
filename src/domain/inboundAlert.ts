@@ -14,8 +14,9 @@ const HELD_FOR = 30 * 24 * 60 * MINUTE
 const messages = (n: number) => `${n} ${n === 1 ? "message" : "messages"}`
 
 /**
- * `inbound_undelivered`: mail Mailyard accepted that is in no mailbox. The sender thinks it arrived, so
- * someone has to know. Critical while messages keep failing (it goes to the owner by email), a warning
+ * `inbound_undelivered`: mail Mailyard accepted but hasn't finished with: it is in no mailbox, or it is
+ * filed and a forward or another step after it keeps failing. The sender thinks it arrived, so someone
+ * has to know. Critical while messages keep failing (it goes to the owner by email), a warning
  * when they are only held.
  *
  * Failing mail raises it every hour. Held mail raises it when it's held (`held: true`), so resolving the
@@ -56,9 +57,11 @@ export const syncInboundAlert = (input: { readonly held?: boolean; readonly now?
       key: KEY,
       kind: "inbound_undelivered",
       severity: failing > 0 ? "critical" : "warning",
-      title: `${messages(failing + held)} received but not in any mailbox`,
+      title: `${messages(failing + held)} received but not fully delivered`,
       detail: [
-        failing > 0 ? `${messages(failing)} could not be filed yet; Mailyard keeps trying.` : null,
+        failing > 0
+          ? `${messages(failing)} could not be filed, or forwarded, yet; Mailyard keeps trying.`
+          : null,
         held > 0 ? `${messages(held)} held: unreadable, or for an address that no longer exists.` : null,
         "Every one is stored. Open the list to see why and try again.",
       ]

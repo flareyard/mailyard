@@ -62,6 +62,14 @@ const setup = async (settings: Record<string, unknown> = {}) => {
   return { domain, sam, base: `/v1/mailboxes/${sam.id}` }
 }
 
+const away = {
+  enabled: true,
+  subject: "Away until Monday",
+  body: "I'm out of the office.",
+  startsAt: null,
+  endsAt: null,
+}
+
 const deliver = async (raw: Uint8Array, to: string, from = "ada@example.org", bindings: Env = env) => {
   const message = {
     from,
@@ -247,14 +255,6 @@ describe("rules on delivery", () => {
 })
 
 describe("auto-reply", () => {
-  const away = {
-    enabled: true,
-    subject: "Away until Monday",
-    body: "I'm out of the office.",
-    startsAt: null,
-    endsAt: null,
-  }
-
   it("answers a person once a week, with RFC 3834 headers", async () => {
     const { sam } = await setup({ autoReply: away })
     await deliver(
@@ -395,6 +395,118 @@ describe("forwarding", () => {
       subject: "URGENT: site down",
     })
     await admin(`/v1/webhooks/${hook.endpoint.id}`, { method: "DELETE" })
+  })
+
+  /** A database that refuses statements matching `pattern`, for as long as `broken.on`. */
+  const failingOn = (pattern: RegExp, broken: { on: boolean }): Env => ({
+    ...env,
+    DB: new Proxy(env.DB, {
+      get: (target, key) => {
+        if (key === "prepare")
+          return (query: string) => {
+            if (broken.on && pattern.test(query)) throw new Error("D1_ERROR: storage is unavailable")
+            return target.prepare(query)
+          }
+        const value = Reflect.get(target, key) as unknown
+        return typeof value === "function" ? value.bind(target) : value
+      },
+    }),
+  })
+
+  const receive = async (raw: Uint8Array, to: string, bindings: Env = env) => {
+    const outcome = await handleEmail(
+      {
+        from: "ada@example.org",
+        to,
+        headers: new Headers(),
+        raw: new Blob([raw]).stream(),
+        rawSize: raw.byteLength,
+        setReject: () => {},
+      } as unknown as ForwardableEmailMessage,
+      bindings,
+    )
+    if (!outcome || !("id" in outcome)) throw new Error("nothing was received")
+    return outcome
+  }
+
+  const followUps = async (id: string) =>
+    (await env.DB.prepare("select * from inbound_follow_ups where inbound_id = ?").bind(id).all()).results
+
+  const escalating = async () => {
+    const box = await setup({ autoReply: away })
+    const hook = await json<{ endpoint: { id: string } }>(
+      await admin("/v1/webhooks", {
+        method: "POST",
+        json: { url: `https://hooks.test/${crypto.randomUUID()}`, events: ["mail.received"] },
+      }),
+    )
+    const rule = await json<{ id: string }>(
+      await call(`${box.base}/rules`, {
+        method: "POST",
+        key: owner.key,
+        json: {
+          name: "Escalate",
+          conditions: [{ field: "subject", op: "contains", value: "urgent" }],
+          actions: [
+            { type: "forward", to: ["oncall@example.org"] },
+            { type: "webhook", endpointId: hook.endpoint.id },
+          ],
+        },
+      }),
+    )
+    const raw = simpleMessage({
+      to: box.sam.address,
+      subject: "URGENT: disk full",
+      messageId: `<${crypto.randomUUID()}@example.org>`,
+    })
+    const events = async () =>
+      (
+        await env.DB.prepare(
+          "select event_type as type from webhook_deliveries where endpoint_id = ? order by event_type",
+        )
+          .bind(hook.endpoint.id)
+          .all<{ type: string }>()
+      ).results.map((r) => r.type)
+    const matches = async () =>
+      (
+        await env.DB.prepare("select match_count as n from mailbox_rules where mailbox_id = ?")
+          .bind(box.sam.id)
+          .first<{ n: number }>()
+      )?.n
+    return { ...box, rule, raw, events, matches }
+  }
+
+  // Each breaks the attempt at a different point after the mailbox has taken the message.
+  it.each([
+    ["recording where it was filed", /insert into "inbound_deliveries"/i],
+    ["noting that it was delivered", /update "inbound_messages" set "delivered_to"/i],
+    ["recording the sends", /insert into "messages_out"/i],
+    ["recording the webhooks", /insert into "webhook_deliveries"/i],
+    ["closing the message", /update "inbound_messages" set "status" = \?, "error" = \?, "filed_at"/i],
+  ])("a retry finishes the forward, the reply and the webhooks after %s broke", async (_, pattern) => {
+    const { sam, raw, events, matches } = await escalating()
+    const broken = { on: true }
+    expect((await receive(raw, sam.address, failingOn(pattern, broken))).outcome).toBe("queued")
+    broken.on = false
+    const again = await receive(raw, sam.address)
+    expect(again.outcome).toBe("filed")
+    const recipients = (await outgoing(sam.id)).map((s) => s.recipient).sort()
+    expect(recipients).toEqual(["ada@example.org", "oncall@example.org"])
+    expect(await events()).toEqual(["mail.received", "mail.rule_matched"])
+    expect(await matches()).toBe(1)
+    expect(await followUps(again.id ?? "")).toEqual([])
+    // And a third time changes nothing.
+    expect((await receive(raw, sam.address)).outcome).toBe("duplicate")
+    expect(await outgoing(sam.id)).toHaveLength(2)
+  })
+
+  it("finishes what the rules said when the message was filed, not what they say now", async () => {
+    const { sam, base, rule, raw } = await escalating()
+    const broken = { on: true }
+    await receive(raw, sam.address, failingOn(/insert into "messages_out"/i, broken))
+    expect((await admin(`${base}/rules/${rule.id}`, { method: "DELETE" })).ok).toBe(true)
+    expect((await receive(raw, sam.address)).outcome).toBe("filed")
+    expect((await outgoing(sam.id)).map((s) => s.recipient)).toContain("oncall@example.org")
   })
 })
 

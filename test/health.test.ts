@@ -62,6 +62,7 @@ describe("D1 schema", () => {
       "inbound_daily",
       "inbound_daily_senders",
       "inbound_deliveries",
+      "inbound_follow_ups",
       "inbound_messages",
       "invites",
       "key_limits",

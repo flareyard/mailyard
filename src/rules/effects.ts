@@ -1,8 +1,9 @@
 import { and, eq, gte } from "drizzle-orm"
+import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import { autoReplies, type mailboxes } from "../db/schema.ts"
-import { sendFromMailbox } from "../domain/outbox.ts"
-import { emitSafely } from "../domain/webhooks.ts"
+import { priorMailboxSend, sendFromMailbox } from "../domain/outbox.ts"
+import { emit } from "../domain/webhooks.ts"
 import type { ParsedMessage } from "../inbound/parse.ts"
 import type { Outgoing } from "../kit/index.ts"
 import { referencesFor, replySubject } from "../mail/compose.ts"
@@ -63,9 +64,28 @@ export const autoReplyBlocked = (
 const fromOf = (mailbox: MailboxRow) =>
   mailbox.displayName ? { email: mailbox.address, name: mailbox.displayName } : { email: mailbox.address }
 
+/**
+ * Sends the mailbox's own mail (a forward, an auto-reply) under a key, so a retried filing finds the
+ * first send instead of making a second. One whose outcome nobody can know is not sent again.
+ */
+const sendOnce = (ctx: EffectContext, key: string, message: Outgoing) =>
+  Effect.gen(function* () {
+    const prior = yield* priorMailboxSend(key)
+    if (prior) return prior.outcome === "accepted" ? prior.status : `not sent: ${prior.error}`
+    const sent = yield* sendFromMailbox({
+      mailboxId: ctx.mailbox.id,
+      sentCopyId: null,
+      apiKeyId: null,
+      message,
+      idempotencyKey: key,
+    })
+    return sent.status
+  })
+
 const sendAutoReply = Effect.fn("rules.autoReply")(function* (
   ctx: EffectContext,
   reply: FilingPlan["effects"]["autoReplies"][number],
+  key: string,
 ) {
   const blocked = autoReplyBlocked(ctx)
   if (blocked) return `skipped: ${blocked}`
@@ -105,13 +125,8 @@ const sendAutoReply = Effect.fn("rules.autoReply")(function* (
     text: reply.body,
     headers,
   }
-  const sent = yield* sendFromMailbox({
-    mailboxId: ctx.mailbox.id,
-    sentCopyId: null,
-    apiKeyId: null,
-    message,
-  })
-  if (sent.status === "sent" || sent.status === "deferred") {
+  const status = yield* sendOnce(ctx, key, message)
+  if (status === "sent" || status === "deferred") {
     yield* database.query("rules.autoReplyRecord", (db) =>
       db
         .insert(autoReplies)
@@ -123,7 +138,7 @@ const sendAutoReply = Effect.fn("rules.autoReply")(function* (
         .run(),
     )
   }
-  return sent.status
+  return status
 })
 
 const formatParty = (p: { name: string | null; address: string } | null) =>
@@ -137,6 +152,7 @@ const formatParty = (p: { name: string | null; address: string } | null) =>
 const sendForward = Effect.fn("rules.forward")(function* (
   ctx: EffectContext,
   forward: FilingPlan["effects"]["forwards"][number],
+  key: string,
 ) {
   if (
     header(ctx.parsed, FORWARDED_HEADER)
@@ -202,49 +218,71 @@ const sendForward = Effect.fn("rules.forward")(function* (
         }
       : {}),
   }
-  const sent = yield* sendFromMailbox({
-    mailboxId: ctx.mailbox.id,
-    sentCopyId: null,
-    apiKeyId: null,
-    message,
-  })
-  return sent.status
+  return yield* sendOnce(ctx, key, message)
 })
+
+/** Failures no retry can mend: the message itself is refused. Anything else (storage, a lock) may pass. */
+const PERMANENT = new Set(["InvalidMessage", "SendSuppressed"])
+
+const isPermanent = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause)
+  return Boolean(
+    error &&
+      typeof error === "object" &&
+      "_tag" in error &&
+      PERMANENT.has(String((error as { _tag: unknown })._tag)),
+  )
+}
+
+export interface EffectResult {
+  readonly effect: string
+  readonly result: string
+  /** It broke in a way that may pass, so the filing should be tried again. */
+  readonly retry: boolean
+}
 
 /**
  * Carries out what the plan asked for, after the message is safely filed. Each effect is on its own:
- * one failing is logged and never undoes the filing or stops the others.
+ * one failing never undoes the filing or stops the others. Safe to run again for the same message:
+ * every send and every webhook is keyed by the message, the mailbox and its place in the plan.
  */
 export const runEffects = Effect.fn("rules.runEffects")(function* (plan: FilingPlan, ctx: EffectContext) {
-  const results: Array<{ readonly effect: string; readonly result: string }> = []
+  const results: Array<EffectResult> = []
+  const key = (kind: string, index: number) => `${kind}:${ctx.inboundId}:${ctx.mailbox.id}:${index}`
   const attempt = <R>(effect: string, run: Effect.Effect<string, unknown, R>) =>
     run.pipe(
+      Effect.map((result): EffectResult => ({ effect, result, retry: false })),
       Effect.catchCause((cause) =>
-        Effect.logError(`rules: ${effect} failed`, cause).pipe(Effect.as("failed")),
+        Effect.logError(`rules: ${effect} failed`, cause).pipe(
+          Effect.as<EffectResult>({ effect, result: "failed", retry: !isPermanent(cause) }),
+        ),
       ),
-      Effect.tap((result) => Effect.sync(() => results.push({ effect, result }))),
+      Effect.tap((result) => Effect.sync(() => results.push(result))),
     )
-  for (const forward of plan.effects.forwards) {
-    yield* attempt(`forward (${forward.source})`, sendForward(ctx, forward))
+  for (const [i, forward] of plan.effects.forwards.entries()) {
+    yield* attempt(`forward (${forward.source})`, sendForward(ctx, forward, key("forward", i)))
   }
-  for (const reply of plan.effects.autoReplies) {
-    yield* attempt(`auto-reply (${reply.source})`, sendAutoReply(ctx, reply))
+  for (const [i, reply] of plan.effects.autoReplies.entries()) {
+    yield* attempt(`auto-reply (${reply.source})`, sendAutoReply(ctx, reply, key("auto-reply", i)))
   }
-  for (const hook of plan.effects.webhooks) {
-    yield* emitSafely(
-      "mail.rule_matched",
-      {
-        id: ctx.inboundId,
-        mailboxId: ctx.mailbox.id,
-        ruleId: hook.ruleId,
-        threadId: ctx.threadId,
-        from: ctx.parsed.from,
-        subject: ctx.parsed.subject,
-        messageId: ctx.parsed.messageId,
-      },
-      hook.endpointId,
+  for (const [i, hook] of plan.effects.webhooks.entries()) {
+    yield* attempt(
+      `webhook (${hook.ruleId})`,
+      emit(
+        "mail.rule_matched",
+        {
+          id: ctx.inboundId,
+          mailboxId: ctx.mailbox.id,
+          ruleId: hook.ruleId,
+          threadId: ctx.threadId,
+          from: ctx.parsed.from,
+          subject: ctx.parsed.subject,
+          messageId: ctx.parsed.messageId,
+        },
+        hook.endpointId,
+        `${ctx.inboundId}_${ctx.mailbox.id}_rule_${i}`,
+      ).pipe(Effect.as("queued")),
     )
-    results.push({ effect: `webhook (${hook.ruleId})`, result: "queued" })
   }
   return results
 })

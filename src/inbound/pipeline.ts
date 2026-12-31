@@ -8,7 +8,13 @@ import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { fireMailReceived } from "../automations/mailTrigger.ts"
 import { Bindings } from "../Bindings.ts"
-import { inboundDeliveries, inboundMessages, mailboxes, mailboxRules } from "../db/schema.ts"
+import {
+  inboundDeliveries,
+  inboundFollowUps,
+  inboundMessages,
+  mailboxes,
+  mailboxRules,
+} from "../db/schema.ts"
 import { looksLikeReport, parseReport, unpack } from "../dmarc/parse.ts"
 import { domainForReportAddress, storeReport } from "../dmarc/reports.ts"
 import type { Caller } from "../domain/apiKeys.ts"
@@ -17,7 +23,7 @@ import { syncInboundAlert } from "../domain/inboundAlert.ts"
 import { publishMailEvent } from "../domain/mailEvents.ts"
 import { PROBE_LOCAL, recordProbeArrival } from "../domain/testSend.ts"
 import { oneClickUnsubscribe, tokenFromSubject, UNSUBSCRIBE_LOCAL } from "../domain/unsubscribe.ts"
-import { emitSafely } from "../domain/webhooks.ts"
+import { emit } from "../domain/webhooks.ts"
 import { BlobStore, Ids } from "../kit/index.ts"
 import { readableInbound } from "../mail/access.ts"
 import { callMailbox } from "../mail/rpc.ts"
@@ -75,6 +81,10 @@ export class InboundQueue extends Context.Service<
 }
 
 export class RawMissing extends Schema.TaggedError<RawMissing>()("RawMissing", { key: Schema.String }) {}
+/** The message is filed, but something that follows it (named in `reason`) broke and is tried again. */
+export class FollowUpsUnfinished extends Schema.TaggedError<FollowUpsUnfinished>()("FollowUpsUnfinished", {
+  reason: Schema.String,
+}) {}
 export class InboundNotFound extends Schema.TaggedError<InboundNotFound>()("InboundNotFound", {
   id: Schema.String,
 }) {}
@@ -93,8 +103,14 @@ export type Outcome =
 export const describeFailure = (cause: Cause.Cause<unknown>) => {
   const error = Cause.squash(cause)
   if (error && typeof error === "object" && "_tag" in error) {
-    const tagged = error as { _tag: string; reason?: unknown; message?: unknown; key?: unknown }
-    const detail = tagged.reason ?? tagged.message ?? tagged.key
+    const tagged = error as {
+      _tag: string
+      reason?: unknown
+      message?: unknown
+      key?: unknown
+      operation?: unknown
+    }
+    const detail = tagged.reason ?? (tagged.message || (tagged.key ?? tagged.operation))
     return typeof detail === "string" && detail ? `${tagged._tag}: ${detail}` : tagged._tag
   }
   return error instanceof Error ? error.message : String(error)
@@ -398,53 +414,178 @@ const file = Effect.fn("inbound.file")(function* (row: InboundRow, atDoor: boole
   })
 
   const mailboxes = yield* Mailboxes
+  const database = yield* Database
   const delivery = toDelivery(row, resolution, parsed)
   const delivered = [...row.deliveredTo]
+  const pending = new Map(
+    (yield* database.query("inbound.followUps", (db) =>
+      db.select().from(inboundFollowUps).where(eq(inboundFollowUps.inboundId, row.id)).all(),
+    )).map((f) => [f.mailboxId, f]),
+  )
+  const unfinished: Array<string> = []
   for (const mailboxId of resolution.mailboxIds) {
-    if (delivered.includes(mailboxId)) continue
-    // Each mailbox files the message its own way: its rules, its sender lists, its spam verdict.
-    const plan = yield* planFiling({ mailboxId, parsed, tag: resolution.tag })
-    const result = yield* mailboxes.deliver(
-      mailboxId,
-      {
-        ...delivery,
-        spam: { score: plan.spam.score, reasons: plan.spam.reasons },
-        rulesMatched: plan.rulesMatched,
-      },
-      plan.filing,
-    )
-    delivered.push(mailboxId)
-    yield* update(row.id, { deliveredTo: [...delivered] })
-    // Where it went, for the inbound stats (per mailbox, and spam); a retry rewrites nothing.
-    yield* (yield* Database).query("inbound.deliveryRow", (db) =>
+    let work = pending.get(mailboxId)
+    if (!delivered.includes(mailboxId)) {
+      // Each mailbox files the message its own way: its rules, its sender lists, its spam verdict.
+      const plan = yield* planFiling({ mailboxId, parsed, tag: resolution.tag })
+      // What follows the filing is written down first, so an attempt that dies after it loses nothing.
+      const fresh = work ? false : yield* recordFollowUps(row.id, mailboxId, plan)
+      if (!work && !fresh) work = yield* followUpsOf(row.id, mailboxId)
+      const result = yield* mailboxes.deliver(
+        mailboxId,
+        {
+          ...delivery,
+          spam: { score: plan.spam.score, reasons: plan.spam.reasons },
+          rulesMatched: plan.rulesMatched,
+        },
+        plan.filing,
+      )
+      // A copy stored by an earlier attempt keeps that attempt's plan. One with no plan on record was
+      // stored before plans were, and its follow-ups ran (or didn't) then.
+      const kept = result.stored ? plan : work?.plan
+      if (kept) work = yield* followUpsFiled(row.id, mailboxId, kept, result)
+      else if (fresh) yield* followUpsDone(row.id, mailboxId)
+      delivered.push(mailboxId)
+      yield* update(row.id, { deliveredTo: [...delivered] })
+      // Where it went, for the inbound stats (per mailbox, and spam); a retry rewrites nothing.
+      yield* database.query("inbound.deliveryRow", (db) =>
+        db
+          .insert(inboundDeliveries)
+          .values({
+            inboundId: row.id,
+            mailboxId,
+            folder: (kept ?? plan).filing.folder,
+            messageId: result.id,
+            threadId: result.threadId,
+            at: Date.now(),
+          })
+          .onConflictDoNothing()
+          .run(),
+      )
+    }
+    if (!work) continue
+    // One mailbox's trouble doesn't keep the message from the others, so it's raised at the end.
+    const left = yield* followUp(work, row, resolution, parsed)
+    if (left.length === 0) yield* followUpsDone(row.id, mailboxId)
+    else unfinished.push(...left.map((step) => `${step} in ${mailboxId}`))
+  }
+  if (unfinished.length > 0) return yield* new FollowUpsUnfinished({ reason: unfinished.join(", ") })
+  yield* update(row.id, { status: "filed", error: null, filedAt: Date.now() })
+  return { outcome: "filed", id: row.id, mailboxIds: resolution.mailboxIds } as const
+})
+
+/** Writes down what is to be done, unless another attempt has; says whether this one did. */
+const recordFollowUps = (inboundId: string, mailboxId: string, plan: FilingPlan) =>
+  Effect.gen(function* () {
+    const database = yield* Database
+    const mine = yield* database.query("inbound.followUpsRecord", (db) =>
       db
-        .insert(inboundDeliveries)
-        .values({
-          inboundId: row.id,
-          mailboxId,
-          folder: plan.filing.folder,
-          messageId: result.id,
-          threadId: result.threadId,
-          at: Date.now(),
-        })
+        .insert(inboundFollowUps)
+        .values({ inboundId, mailboxId, plan })
         .onConflictDoNothing()
+        .returning({ id: inboundFollowUps.inboundId })
+        .get(),
+    )
+    return mine !== undefined
+  })
+
+const followUpsOf = (inboundId: string, mailboxId: string) =>
+  Effect.gen(function* () {
+    const database = yield* Database
+    return yield* database.query("inbound.followUpsOf", (db) =>
+      db
+        .select()
+        .from(inboundFollowUps)
+        .where(and(eq(inboundFollowUps.inboundId, inboundId), eq(inboundFollowUps.mailboxId, mailboxId)))
+        .get(),
+    )
+  })
+
+/** Notes the filed copy, and the plan it was filed under, on the work still to be done for it. */
+const followUpsFiled = (
+  inboundId: string,
+  mailboxId: string,
+  plan: FilingPlan,
+  filed: { readonly id: string; readonly threadId: string },
+) =>
+  Effect.gen(function* () {
+    const database = yield* Database
+    const set = { plan, messageId: filed.id, threadId: filed.threadId }
+    return yield* database.query("inbound.followUpsFiled", (db) =>
+      db
+        .insert(inboundFollowUps)
+        .values({ inboundId, mailboxId, ...set })
+        .onConflictDoUpdate({ target: [inboundFollowUps.inboundId, inboundFollowUps.mailboxId], set })
+        .returning()
+        .get(),
+    )
+  })
+
+const followUpsDone = (inboundId: string, mailboxId: string) =>
+  Effect.gen(function* () {
+    const database = yield* Database
+    yield* database.query("inbound.followUpsDone", (db) =>
+      db
+        .delete(inboundFollowUps)
+        .where(and(eq(inboundFollowUps.inboundId, inboundId), eq(inboundFollowUps.mailboxId, mailboxId)))
         .run(),
     )
-    if (result.stored && plan.rulesMatched.length > 0) {
-      // Counted once per stored copy, so a retried filing doesn't count again.
-      const now = Date.now()
-      // A mailbox has up to 100 rules, more than D1 binds at once.
-      for (const chunk of chunksOf([...plan.rulesMatched]))
-        yield* (yield* Database).query("inbound.ruleMatches", (db) =>
-          db
-            .update(mailboxRules)
-            .set({ matchCount: sql`${mailboxRules.matchCount} + 1`, lastMatchedAt: now })
-            .where(inArray(mailboxRules.id, chunk))
-            .run(),
+  })
+
+/**
+ * Everything that follows a filed message in one mailbox, and what is left to retry. Forwards,
+ * auto-replies and webhooks carry their own keys, so running them again repeats nothing. The rest is
+ * noted in `done` as it finishes.
+ */
+const followUp = Effect.fn("inbound.followUp")(function* (
+  work: typeof inboundFollowUps.$inferSelect,
+  row: InboundRow,
+  resolution: Resolution,
+  parsed: ParsedMessage,
+) {
+  const { mailboxId, plan } = work
+  const messageId = work.messageId ?? row.id
+  const threadId = work.threadId ?? ""
+  const spam = plan.spam.isSpam || plan.filing.folder === "spam"
+  const database = yield* Database
+  const done = new Set(work.done)
+  const left: Array<string> = []
+  const step = <E, R>(name: string, run: Effect.Effect<unknown, E, R>) =>
+    run.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError(`inbound: ${name} failed for ${row.id} in ${mailboxId}`, cause).pipe(
+          Effect.andThen(Effect.sync(() => left.push(name))),
+        ),
+      ),
+    )
+  const once = <E, R>(name: string, run: Effect.Effect<unknown, E, R>) =>
+    done.has(name)
+      ? Effect.void
+      : step(
+          name,
+          run.pipe(
+            Effect.andThen(
+              Effect.suspend(() =>
+                database.query("inbound.followUpsMark", (db) =>
+                  db
+                    .update(inboundFollowUps)
+                    .set({ done: [...done.add(name)] })
+                    .where(
+                      and(eq(inboundFollowUps.inboundId, row.id), eq(inboundFollowUps.mailboxId, mailboxId)),
+                    )
+                    .run(),
+                ),
+              ),
+            ),
+          ),
         )
-    }
-    if (result.stored) {
-      yield* emitSafely("mail.received", {
+
+  if (plan.rulesMatched.length > 0) yield* once("rule counts", countMatches(plan.rulesMatched))
+  yield* step(
+    "webhooks",
+    emit(
+      "mail.received",
+      {
         id: row.id,
         mailboxId,
         to: row.envelopeTo,
@@ -460,22 +601,33 @@ const file = Effect.fn("inbound.file")(function* (row: InboundRow, atDoor: boole
         spam: { score: plan.spam.score, isSpam: plan.spam.isSpam },
         rulesMatched: plan.rulesMatched,
         receivedAt: new Date(row.receivedAt).toISOString(),
-      })
-      // Forwards, auto-replies and rule webhooks run once: only for a newly stored copy, so a retried
-      // filing never sends them twice. Their failures are logged, never raised.
-      yield* effectsFor(mailboxId, plan, parsed, row, result.threadId)
-      // The mail-events lane (HAL-3306), for Hermes: the message, and a rule's handover if any.
+      },
+      undefined,
+      `${row.id}_${mailboxId}_received`,
+    ),
+  )
+  yield* step(
+    "rule effects",
+    Effect.gen(function* () {
+      const results = yield* effectsFor(mailboxId, plan, parsed, row, threadId)
+      for (const r of results) if (r.retry) left.push(r.effect)
+    }),
+  )
+  // The mail-events lane (HAL-3306), for Hermes: the message, and a rule's handover if any.
+  yield* once(
+    "mail events",
+    Effect.gen(function* () {
       yield* publishMailEvent({
         type: "message.received",
         mailboxId,
-        threadId: result.threadId,
-        messageId: result.id,
+        threadId,
+        messageId,
         internetMessageId: parsed.messageId,
         from: parsed.from ? { email: parsed.from.address, name: parsed.from.name } : null,
         to: row.envelopeTo,
         subject: parsed.subject,
         snippet: parsed.snippet,
-        folder: plan.filing.folder,
+        folder: plan.filing.folder ?? "inbox",
         spam: plan.spam.isSpam,
         automated: parsed.automated || parsed.listId !== null,
         attachments: parsed.attachments.filter((a) => !a.related).length,
@@ -485,40 +637,59 @@ const file = Effect.fn("inbound.file")(function* (row: InboundRow, atDoor: boole
         yield* publishMailEvent({
           type: "thread.assigned",
           mailboxId,
-          threadId: result.threadId,
+          threadId,
           assignee: plan.filing.assignee,
           by: "rule",
         })
-      // Automations that start on mail (HAL-3467): never for automated, list or spam mail.
-      // Web Push to the people who read this mailbox (HAL-3369), never for spam.
-      if (!plan.spam.isSpam && plan.filing.folder !== "spam")
-        yield* notifyNewMail({
-          mailboxId,
-          threadId: result.threadId,
-          messageId: result.id,
-          from: parsed.from ? (parsed.from.name ?? parsed.from.address) : "(unknown sender)",
-          subject: parsed.subject,
-          assignee: plan.filing.assignee ?? null,
-        })
-      yield* fireMailReceived({
+    }),
+  )
+  // Web Push to the people who read this mailbox (HAL-3369), never for spam.
+  if (!spam)
+    yield* once(
+      "notifications",
+      notifyNewMail({
         mailboxId,
-        mailboxAddress: row.envelopeTo,
-        threadId: result.threadId,
-        messageId: result.id,
-        from: parsed.from,
+        threadId,
+        messageId,
+        from: parsed.from ? (parsed.from.name ?? parsed.from.address) : "(unknown sender)",
         subject: parsed.subject,
-        automated: parsed.automated || parsed.listId !== null,
-        spam: plan.spam.isSpam || plan.filing.folder === "spam",
-      })
-      // A category label (HAL-3305), when the helper is on: after filing, so a slow model never
-      // holds mail back, and never for spam.
-      if (!plan.spam.isSpam && plan.filing.folder !== "spam")
-        yield* categorizeFiled(mailboxId, result.id, parsed)
-    }
-  }
-  yield* update(row.id, { status: "filed", error: null, filedAt: Date.now() })
-  return { outcome: "filed", id: row.id, mailboxIds: resolution.mailboxIds } as const
+        assignee: plan.filing.assignee ?? null,
+      }),
+    )
+  // Automations that start on mail (HAL-3467): never for automated, list or spam mail.
+  yield* once(
+    "automations",
+    fireMailReceived({
+      mailboxId,
+      mailboxAddress: row.envelopeTo,
+      threadId,
+      messageId,
+      from: parsed.from,
+      subject: parsed.subject,
+      automated: parsed.automated || parsed.listId !== null,
+      spam,
+    }),
+  )
+  // A category label (HAL-3305), when the helper is on: after filing, so a slow model never holds mail
+  // back, and never for spam. Labelling twice changes nothing, so it isn't noted.
+  if (!spam) yield* categorizeFiled(mailboxId, messageId, parsed)
+  return left
 })
+
+const countMatches = (rules: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const database = yield* Database
+    const now = Date.now()
+    // A mailbox has up to 100 rules, more than D1 binds at once.
+    for (const chunk of chunksOf([...rules]))
+      yield* database.query("inbound.ruleMatches", (db) =>
+        db
+          .update(mailboxRules)
+          .set({ matchCount: sql`${mailboxRules.matchCount} + 1`, lastMatchedAt: now })
+          .where(inArray(mailboxRules.id, chunk))
+          .run(),
+      )
+  })
 
 /** Labels a filed message with its category, if the categories helper is on. Never fails the filing. */
 const categorizeFiled = (mailboxId: string, messageId: string, parsed: ParsedMessage) =>
@@ -549,7 +720,7 @@ const effectsFor = (
     const mailbox = yield* database.query("inbound.effectsMailbox", (db) =>
       db.select().from(mailboxes).where(eq(mailboxes.id, mailboxId)).get(),
     )
-    if (!mailbox) return
+    if (!mailbox) return []
     const aliases = yield* database.query("inbound.effectsAliases", (db) =>
       db
         .select({ address: mailboxes.address, targets: mailboxes.targets })
@@ -572,7 +743,8 @@ const effectsFor = (
     })
     if (results.length > 0)
       yield* Effect.logInfo(`inbound: effects for ${row.id} in ${mailboxId}: ${JSON.stringify(results)}`)
-  }).pipe(Effect.catchCause((cause) => Effect.logError("inbound: running rule effects failed", cause)))
+    return results
+  })
 
 /** Runs `file` and, when it breaks, records why on the row before passing the failure on. */
 const fileRecording = (row: InboundRow, atDoor: boolean) =>

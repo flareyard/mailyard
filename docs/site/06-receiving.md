@@ -49,6 +49,6 @@ Every message gets a spam score with its reasons. At or above the mailbox's `spa
 
 ## The inbound ledger
 
-`GET {{origin}}/v1/inbound` lists every message Email Routing handed to Mailyard, whether it reached a mailbox, and how (`mailbox`, `alias`, `group` or `catch_all`). The raw message is stored before anything else happens, and processing is repeat-safe, so a failure is retried rather than lost. `POST /v1/inbound/{id}/reprocess` runs one again, for example after you add the mailbox it was meant for.
+`GET {{origin}}/v1/inbound` lists every message Email Routing handed to Mailyard, whether it reached a mailbox, and how (`mailbox`, `alias`, `group` or `catch_all`). The raw message is stored before anything else happens, and processing is repeat-safe, so a failure is retried rather than lost. That includes what follows the filing: a retry finishes the forwards, auto-replies and webhooks that hadn't gone out, and never repeats the ones that had. If one keeps failing, the message shows as `failed` with the step's name, even though it is already in the mailbox. `POST /v1/inbound/{id}/reprocess` runs one again, for example after you add the mailbox it was meant for.
 
 New mail sends the `mail.received` [webhook](/docs/webhooks).

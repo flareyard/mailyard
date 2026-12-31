@@ -51,7 +51,7 @@ Before extending Mailyard at one of these points, read the skill's `SKILL.md` an
   - Files are served from R2 through Worker-signed links (`GET /v1/files/{token}`), because R2 presigned URLs need S3 credentials the Worker doesn't hold.
 - Inbox rules and spam (`src/rules/`): `planFiling` decides per mailbox, from its rules (literal matching only, no regex, so a rule can't hang the pipeline), its sender lists (block always spam, allow never), the auth score, and the `Classifier`.
   - The classifier is off by default and runs only on doubtful scores, from 1 to 5 points.
-  - Forwards, auto-replies and rule webhooks run only for a newly stored copy, so retries never repeat them. Auto-replies follow RFC 3834's guards.
+  - What follows a filing (forwards, auto-replies, webhooks, push, automations) is written to `inbound_follow_ups` before the mailbox takes the message, and the row is deleted when all of it is done. A retry finishes what is left. Every step must be safe to run again: give a send or a webhook a key, and wrap anything else in `once`. Auto-replies follow RFC 3834's guards.
 - Imports and exports run as Workflows (`src/workflows/mailbox.ts`). Every step reconnects (a socket can't outlive one) and is idempotent.
   - Imported messages get a content-derived id and are de-duplicated by Message-ID.
   - IMAP is read-only: `EXAMINE` and `BODY.PEEK[]`.
