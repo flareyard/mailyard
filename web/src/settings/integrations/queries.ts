@@ -3,7 +3,7 @@
  * request. Paths and parameters are checked against src/api/schema.d.ts by the compiler.
  */
 import { queryOptions } from "@tanstack/react-query"
-import { api, type paths, unwrap } from "../../api/client.ts"
+import { ApiError, api, type paths, unwrap } from "../../api/client.ts"
 
 /** The 200 body of a path and method, straight from the generated OpenAPI types. */
 export type Body<
@@ -17,6 +17,9 @@ export type Body<
 
 export type Agent = Body<"/v1/agents">["agents"][number]
 export type Approval = Body<"/v1/approvals">["approvals"][number]
+export type ApprovalDetail = Body<"/v1/approvals/{id}">
+export type Asked = NonNullable<ApprovalDetail["asked"]>
+export type HeldDraft = Body<"/v1/mailboxes/{id}/drafts/{draftId}">
 export type ApiKey = Body<"/v1/api-keys">["keys"][number]
 export type Mailbox = Body<"/v1/mailboxes">["mailboxes"][number]
 export type MailboxDetail = Body<"/v1/mailboxes/{id}">
@@ -40,6 +43,33 @@ export const approvalsQuery = (status: "pending" | "approved" | "rejected" | "fa
     queryKey: ["approvals", status],
     queryFn: () => unwrap(api.GET("/v1/approvals", { params: { query: { status } } })),
     refetchInterval: 30_000,
+  })
+
+/**
+ * What a held send contains. Never refetched behind the reader's back: what's on screen is what they
+ * approve, and the API refuses if it has changed since.
+ */
+const HELD_STILL = { refetchOnWindowFocus: false, refetchOnReconnect: false } as const
+
+const retryUnlessRefused = (n: number, e: Error) => !(e instanceof ApiError && e.status < 500) && n < 2
+
+export const approvalQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["approvals", "one", id],
+    queryFn: () => unwrap(api.GET("/v1/approvals/{id}", { params: { path: { id } } })),
+    retry: retryUnlessRefused,
+    ...HELD_STILL,
+  })
+
+export const heldDraftQuery = (mailboxId: string, draftId: string) =>
+  queryOptions({
+    queryKey: ["approvals", "draft", mailboxId, draftId],
+    queryFn: () =>
+      unwrap(
+        api.GET("/v1/mailboxes/{id}/drafts/{draftId}", { params: { path: { id: mailboxId, draftId } } }),
+      ),
+    retry: retryUnlessRefused,
+    ...HELD_STILL,
   })
 
 export const mcpKeysQuery = queryOptions({

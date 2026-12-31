@@ -13,7 +13,14 @@ import {
   sentToday,
   updateAgent,
 } from "../domain/agents.ts"
-import { type ApprovalClosed, approveSend, getApproval, rejectSend } from "../domain/approvals.ts"
+import {
+  type ApprovalClosed,
+  approveSend,
+  askedFor,
+  getApproval,
+  rejectSend,
+  withVersion,
+} from "../domain/approvals.ts"
 import { Conflict, InvalidRequest, MailApi, NotFound } from "./Api.ts"
 import { infraDies, mailboxErrors } from "./addressHandlers.ts"
 import { agentConflict, appContext, provideTo, requireScope } from "./handlers.ts"
@@ -95,19 +102,23 @@ export const ApprovalsHandlers = HttpApiBuilder.group(
       list: p(({ query }) =>
         requireScope("admin", "approvals.manage").pipe(
           Effect.andThen(listApprovals(query.status)),
-          Effect.map((approvals) => ({ approvals })),
+          Effect.map((rows) => ({ approvals: rows.map(withVersion) })),
           Effect.catchTag("DatabaseError", Effect.die),
         ),
       ),
       get: p(({ params }) =>
         requireScope("admin", "approvals.manage").pipe(
           Effect.andThen(getApproval(params.id)),
+          Effect.flatMap((row) =>
+            askedFor(row).pipe(Effect.map((asked) => ({ ...withVersion(row), asked }))),
+          ),
           Effect.catchTags({ ApprovalNotFound: approvalNotFound, DatabaseError: Effect.die }),
         ),
       ),
-      approve: p(({ params }) =>
+      approve: p(({ params, payload }) =>
         requireScope("admin", "approvals.manage").pipe(
-          Effect.flatMap((caller) => approveSend(caller, params.id)),
+          Effect.flatMap((caller) => approveSend(caller, params.id, payload ?? {})),
+          Effect.map(withVersion),
           Effect.catchTags({
             ApprovalNotFound: approvalNotFound,
             ApprovalClosed: closed,
@@ -132,6 +143,7 @@ export const ApprovalsHandlers = HttpApiBuilder.group(
       reject: p(({ params, payload }) =>
         requireScope("admin", "approvals.manage").pipe(
           Effect.flatMap((caller) => rejectSend(caller, params.id, payload?.reason ?? null)),
+          Effect.map(withVersion),
           Effect.catchTags({
             ApprovalNotFound: approvalNotFound,
             ApprovalClosed: closed,

@@ -1914,7 +1914,8 @@ export class MailboxStore {
         merged.bodyHtml,
         json(merged.attachments),
         existing?.createdAt ?? now,
-        now,
+        // Always later than the save before, so `updatedAt` names one version of the text.
+        Math.max(now, (existing?.updatedAt ?? 0) + 1),
         merged.replyMode,
         merged.sourceMessageId,
       )
@@ -1929,12 +1930,20 @@ export class MailboxStore {
 
   /** Puts a draft on the schedule. At `sendAt` the alarm marks it `due` for the sender. */
   /** `when` is a chosen time, which must be ahead, or a wait from now, for Send and its undo window. */
-  scheduleDraft(id: string, when: number | { readonly inMs: number }, track: DraftTracking | null = null) {
+  /** `version` is the `updatedAt` the caller read: a draft saved since is refused, not sent. */
+  scheduleDraft(
+    id: string,
+    when: number | { readonly inMs: number },
+    track: DraftTracking | null = null,
+    version?: number,
+  ) {
     return this.transaction(() => {
       const sendAt = typeof when === "number" ? when : this.now() + Math.max(0, when.inMs)
       const draft = this.draft(id)
       if (!draft) throw mailboxError("not_found", `No draft ${id}`)
       if (draft.status === "due") throw mailboxError("draft_locked", `Draft ${id} is being sent`)
+      if (version !== undefined && draft.updatedAt !== version)
+        throw mailboxError("draft_changed", "The draft was changed since. Read it again before it goes.")
       if (typeof when === "number" && !(when > this.now()))
         throw mailboxError("invalid", "A scheduled send is in the future")
       if (draft.to.length + draft.cc.length + draft.bcc.length === 0) {
@@ -1946,7 +1955,7 @@ export class MailboxStore {
         track && (track.opens || track.clicks)
           ? JSON.stringify({ opens: track.opens, clicks: track.clicks })
           : null,
-        this.now(),
+        Math.max(this.now(), draft.updatedAt + 1),
         id,
       )
       this.sql.exec(

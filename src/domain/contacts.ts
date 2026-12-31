@@ -107,6 +107,28 @@ export const splitData = (data: Readonly<Record<string, unknown>> | undefined) =
   return { persistent, transient }
 }
 
+/** What `upsertContact` would leave a message to render with, without writing anything. */
+export const previewContact = Effect.fn("contacts.preview")(function* (input: {
+  readonly email: string
+  readonly name?: string | undefined
+  readonly data?: Readonly<Record<string, unknown>> | undefined
+}) {
+  const email = normalizeEmail(input.email)
+  const existing = yield* (yield* Database).query("contacts.preview", (db) =>
+    db
+      .select({ name: contacts.name, fields: contacts.fields })
+      .from(contacts)
+      .where(eq(contacts.email, email))
+      .get(),
+  )
+  const { persistent, transient } = splitData(input.data)
+  return {
+    email,
+    name: input.name ?? existing?.name ?? null,
+    merged: { ...existing?.fields, ...persistent, ...transient },
+  }
+})
+
 /**
  * Creates or updates a contact by email. `subscribed` changes the status only when given; a new
  * contact otherwise starts as `whenNew` (unsubscribed for transactional sends, subscribed for

@@ -33072,6 +33072,8 @@ export interface operations {
                             decidedBy: string | null;
                             reason: string | null;
                             result: Record<string, never> | null;
+                            /** @description For a held draft: its `updatedAt` when the send was asked for. The draft has been edited since if its own is different. */
+                            draftVersion: (number | ("Infinity" | "-Infinity" | "NaN")) | null;
                         }[];
                     };
                 };
@@ -33148,6 +33150,41 @@ export interface operations {
                         decidedBy: string | null;
                         reason: string | null;
                         result: Record<string, never> | null;
+                        /** @description For a held draft: its `updatedAt` when the send was asked for. The draft has been edited since if its own is different. */
+                        draftVersion: (number | ("Infinity" | "-Infinity" | "NaN")) | null;
+                        /** @description What a transactional send contains; null for a draft, which is read from its mailbox. */
+                        asked: {
+                            /** @description While it waits: the first recipient's email as it would go out now. The others get the same with their own details. */
+                            preview: {
+                                to: string;
+                                subject: string;
+                                html: string;
+                                text: string;
+                            } | null;
+                            /** @description Covers every recipient's email as it would go out now; send it back to approve. */
+                            fingerprint: string | null;
+                            /** @description Why it can't be sent as it stands, such as an archived template. */
+                            problem: string | null;
+                            /** @description Extra headers it asked for. */
+                            headers: {
+                                [key: string]: string;
+                            } | null;
+                            /** @description The HTML it asked to send, if it wrote its own. */
+                            body: string | null;
+                            template: {
+                                id: string;
+                                name: string;
+                                version: (number | ("Infinity" | "-Infinity" | "NaN")) | null;
+                            } | null;
+                            /** @description The values for its {{variables}}. */
+                            data: Record<string, never> | null;
+                            replyTo: string | null;
+                            attachments: {
+                                filename: string;
+                                contentType: string;
+                                size: number | ("Infinity" | "-Infinity" | "NaN");
+                            }[];
+                        } | null;
                     };
                 };
             };
@@ -33209,7 +33246,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": unknown | null;
+                "application/json": {
+                    draftVersion?: number | ("Infinity" | "-Infinity" | "NaN");
+                    /** @description A transactional send's `asked.fingerprint` as you read it. */
+                    fingerprint?: string;
+                } | null;
             };
         };
         responses: {
@@ -33236,6 +33277,8 @@ export interface operations {
                         decidedBy: string | null;
                         reason: string | null;
                         result: Record<string, never> | null;
+                        /** @description For a held draft: its `updatedAt` when the send was asked for. The draft has been edited since if its own is different. */
+                        draftVersion: (number | ("Infinity" | "-Infinity" | "NaN")) | null;
                     };
                 };
             };
@@ -33335,6 +33378,8 @@ export interface operations {
                         decidedBy: string | null;
                         reason: string | null;
                         result: Record<string, never> | null;
+                        /** @description For a held draft: its `updatedAt` when the send was asked for. The draft has been edited since if its own is different. */
+                        draftVersion: (number | ("Infinity" | "-Infinity" | "NaN")) | null;
                     };
                 };
             };

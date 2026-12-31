@@ -358,6 +358,20 @@ describe("parseSearch", () => {
 })
 
 describe("drafts and the schedule", () => {
+  it("schedules only the version of a draft that was read, however quickly it's edited", async () => {
+    const box = freshMailbox()
+    const { draft } = await box.saveDraft({ subject: "Hi", to: [{ name: null, address: "x@example.org" }] })
+    const { draft: edited } = await box.saveDraft({ id: draft.id, bodyText: "Edited" })
+    expect(edited.updatedAt).toBeGreaterThan(draft.updatedAt)
+    const sendAt = Date.now() + 60 * 60 * 1000
+    expect(await codeOf(box.scheduleDraft(draft.id, sendAt, undefined, null, draft.updatedAt))).toBe(
+      "draft_changed",
+    )
+    expect(await box.draft(draft.id)).toMatchObject({ status: "draft", sendAt: null })
+    await box.scheduleDraft(draft.id, sendAt, undefined, null, edited.updatedAt)
+    expect(await box.draft(draft.id)).toMatchObject({ status: "scheduled", sendAt })
+  })
+
   it("saves, edits and deletes drafts; editing a scheduled draft takes it off the schedule", async () => {
     const box = freshMailbox()
     const { draft } = await box.saveDraft({ subject: "Hi", to: [{ name: null, address: "x@example.org" }] })

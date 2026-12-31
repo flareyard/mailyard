@@ -43,6 +43,14 @@ Limits apply to every way the key can send: `POST /v1/send`, the MCP tools `send
 
 A held send answers with `data.approval: { id, status: "pending" }` and an empty `emails` list instead of sending. People see it in **Agents → Approvals** (and as an `approval.pending` [webhook](/docs/webhooks)); approving sends it, rejecting it tells the agent why.
 
+What you approve is what goes out:
+
+- The queue shows the whole email: who it goes to (Cc and Bcc included), the text or HTML, and its attachments. Remote images stay hidden until you show them.
+- If the agent, or anyone else, edits a held draft after you read it, approving is refused with `409` and `reason: "changed"`. Read the new version, then decide.
+- A send that uses a template keeps the version that was published when it was asked for.
+
+Through the API, `GET /v1/approvals/{id}` returns what a direct send contains as `asked`. Approve with `{ "fingerprint": "…" }` from there, or with `{ "draftVersion": … }`, the `updatedAt` of the draft you read. With neither, a draft is sent only if nobody has edited it since it was asked for.
+
 ## Waking the agent
 
 Give the agent a `wake` URL when you create it, and Mailyard POSTs `mail.received` there when new mail lands in its mailbox. An agent already connected can call the MCP tool `wait_for_mail` instead and block until something arrives.

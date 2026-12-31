@@ -6202,6 +6202,53 @@ const ApprovalSchema = Schema.Struct({
   reason: Schema.NullOr(Schema.String),
   /** What approving it did: the emails sent, or the draft's send time (it still waits the undo window). */
   result: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+  draftVersion: Schema.NullOr(Schema.Number).annotate({
+    description:
+      "For a held draft: its `updatedAt` when the send was asked for. The draft has been edited since if its own is different.",
+  }),
+})
+
+const ApprovalDetailSchema = Schema.Struct({
+  ...ApprovalSchema.fields,
+  asked: Schema.NullOr(
+    Schema.Struct({
+      preview: Schema.NullOr(
+        Schema.Struct({
+          to: Schema.String,
+          subject: Schema.String,
+          html: Schema.String,
+          text: Schema.String,
+        }),
+      ).annotate({
+        description:
+          "While it waits: the first recipient's email as it would go out now. The others get the same with their own details.",
+      }),
+      fingerprint: Schema.NullOr(Schema.String).annotate({
+        description: "Covers every recipient's email as it would go out now; send it back to approve.",
+      }),
+      problem: Schema.NullOr(Schema.String).annotate({
+        description: "Why it can't be sent as it stands, such as an archived template.",
+      }),
+      headers: Schema.NullOr(Schema.Record(Schema.String, Schema.String)).annotate({
+        description: "Extra headers it asked for.",
+      }),
+      body: Schema.NullOr(Schema.String).annotate({
+        description: "The HTML it asked to send, if it wrote its own.",
+      }),
+      template: Schema.NullOr(
+        Schema.Struct({ id: Schema.String, name: Schema.String, version: Schema.NullOr(Schema.Number) }),
+      ),
+      data: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)).annotate({
+        description: "The values for its {{variables}}.",
+      }),
+      replyTo: Schema.NullOr(Schema.String),
+      attachments: Schema.Array(
+        Schema.Struct({ filename: Schema.String, contentType: Schema.String, size: Schema.Number }),
+      ),
+    }),
+  ).annotate({
+    description: "What a transactional send contains; null for a draft, which is read from its mailbox.",
+  }),
 })
 
 /**
@@ -6217,13 +6264,29 @@ export class ApprovalsApi extends HttpApiGroup.make("approvals")
     }),
     HttpApiEndpoint.get("get", "/v1/approvals/:id", {
       params: { id: Schema.String },
-      success: ApprovalSchema,
+      success: ApprovalDetailSchema,
       error: [Forbidden, NotFound],
     }),
-    /** Sends it through the path it was held on, as the key that asked. */
+    /**
+     * Sends it through the path it was held on, as the key that asked. A draft edited since it was asked
+     * for is refused (409, `changed`) unless `draftVersion` names the version being approved. With
+     * `fingerprint`, a transactional send is refused the same way if it would now come out differently.
+     */
     HttpApiEndpoint.post("approve", "/v1/approvals/:id/approve", {
       params: { id: Schema.String },
-      payload: [Schema.Struct({}), Schema.Null],
+      payload: [
+        Schema.Struct({
+          draftVersion: Schema.optionalKey(
+            Schema.Number.annotate({ description: "The `updatedAt` of the draft as you read it." }),
+          ),
+          fingerprint: Schema.optionalKey(
+            Schema.String.annotate({
+              description: "A transactional send's `asked.fingerprint` as you read it.",
+            }),
+          ),
+        }),
+        Schema.Null,
+      ],
       success: ApprovalSchema,
       error: [Forbidden, NotFound, Conflict, InvalidRequest],
     }),

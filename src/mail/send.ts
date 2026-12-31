@@ -153,6 +153,8 @@ export const sendDraft = Effect.fn("mail.sendDraft")(function* (input: {
   readonly origin: string | null
   /** Set when a person approved this send (HAL-3460): the key's limits were checked when it was held. */
   readonly approved?: boolean | undefined
+  /** The version of the draft (its `updatedAt`) that was approved: any other is refused. */
+  readonly version?: number | undefined
 }) {
   const env = yield* Bindings
   const draft = yield* callMailbox(input.mailboxId, (stub) => stub.draft(input.draftId))
@@ -193,6 +195,7 @@ export const sendDraft = Effect.fn("mail.sendDraft")(function* (input: {
           ...(input.undoSeconds !== undefined ? { undoSeconds: input.undoSeconds } : {}),
           ...(input.track ? { track: input.track } : {}),
           origin: input.origin,
+          draftVersion: draft.updatedAt,
         },
         recipients: everyone,
         subject: draft.subject,
@@ -215,6 +218,8 @@ export const sendDraft = Effect.fn("mail.sendDraft")(function* (input: {
       when,
       { mailboxId: input.mailboxId, origin: input.origin },
       input.track ? { opens: input.track.opens === true, clicks: input.track.clicks === true } : null,
+      // Even without an approval, what goes is what was just checked against the key's limits.
+      input.version ?? draft.updatedAt,
     ),
   )
   const at = result.draft.sendAt
