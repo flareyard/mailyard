@@ -479,6 +479,8 @@ export const emit = Effect.fn("webhooks.emit")(function* (
   data: Record<string, unknown>,
   /** Deliver to this endpoint only (an inbox rule's webhook action), whatever events it subscribes to. */
   onlyEndpointId?: string,
+  /** Names the event, so recording it again after a failure makes no second delivery. */
+  key?: string,
 ) {
   const database = yield* Database
   const endpoints = yield* database.query("webhooks.subscribers", (db) =>
@@ -491,18 +493,19 @@ export const emit = Effect.fn("webhooks.emit")(function* (
       )
   if (targets.length === 0) return 0
   const ids = yield* Ids
-  const eventId = `evt_${yield* ids.next}`
+  const eventId = `evt_${key ?? (yield* ids.next)}`
   const payload = JSON.stringify({ id: eventId, type, createdAt: new Date().toISOString(), data })
   const requestId = currentRequestId()
   const queue = yield* WebhookQueue
   for (const endpoint of targets) {
-    const id = `whd_${yield* ids.next}`
+    const id = key ? `whd_${key}_${endpoint.id}` : `whd_${yield* ids.next}`
     // A paused endpoint keeps its deliveries, held, to send in order when it's unpaused.
     const status = endpoint.paused ? ("paused" as const) : ("pending" as const)
     yield* database.query("webhooks.deliveryInsert", (db) =>
       db
         .insert(webhookDeliveries)
         .values({ id, endpointId: endpoint.id, eventId, eventType: type, payload, status, requestId })
+        .onConflictDoNothing({ target: webhookDeliveries.id })
         .run(),
     )
     if (!endpoint.paused) yield* queue.enqueue(id, 0)

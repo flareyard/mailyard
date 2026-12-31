@@ -3,6 +3,7 @@ import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from
 import type { RecordCheck } from "../domain/dnsChecks.ts"
 import type { ZoneInfo } from "../domain/zoneInfo.ts"
 import type { Action, Condition } from "../rules/engine.ts"
+import type { FilingPlan } from "../rules/filing.ts"
 import type { BlocksDocument } from "../templates/document.ts"
 
 export interface WebhookFilter {
@@ -1706,6 +1707,30 @@ export const inboundDeliveries = sqliteTable(
     at: integer("at").notNull(),
   },
   (t) => [primaryKey({ columns: [t.inboundId, t.mailboxId] }), index("inbound_deliveries_at").on(t.at)],
+)
+
+/**
+ * What is still to be done for a message a mailbox has filed: its forwards, auto-replies, webhooks,
+ * notifications and automations. Written before the mailbox takes the message and deleted when all of
+ * it is done, so a retry picks up where a broken attempt stopped instead of losing the rest.
+ */
+export const inboundFollowUps = sqliteTable(
+  "inbound_follow_ups",
+  {
+    inboundId: text("inbound_id")
+      .notNull()
+      .references(() => inboundMessages.id, { onDelete: "cascade" }),
+    mailboxId: text("mailbox_id").notNull(),
+    /** What the rules decided when it was filed; they may have changed by the time a retry runs. */
+    plan: text("plan", { mode: "json" }).$type<FilingPlan>().notNull(),
+    /** The filed copy and its conversation, once the mailbox has them. */
+    messageId: text("message_id"),
+    threadId: text("thread_id"),
+    /** The steps already done that can't tell for themselves. */
+    done: text("done", { mode: "json" }).$type<ReadonlyArray<string>>().notNull().default(sql`'[]'`),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.inboundId, t.mailboxId] })],
 )
 
 /**

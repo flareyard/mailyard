@@ -393,6 +393,13 @@
       "when": 1798745109417,
       "tag": "0055_open_sends_index",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1798745736847,
+      "tag": "0056_inbound_follow_ups",
+      "breakpoints": true
     }
   ]
 }
