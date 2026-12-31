@@ -123,6 +123,8 @@
       { "binding": "SEND_QUEUE", "queue": "mailyard-send" },
       { "binding": "WEBHOOK_QUEUE", "queue": "mailyard-webhooks" },
       { "binding": "INBOUND_QUEUE", "queue": "mailyard-inbound" },
+      // Only to put back delivery events set aside in an outage (src/workers/parked.ts).
+      { "binding": "EMAIL_EVENTS_QUEUE", "queue": "mailyard-email-events" },
       { "binding": "MAILBOX_SEND_QUEUE", "queue": "mailyard-mailbox-send" },
       { "binding": "AUTOMATION_QUEUE", "queue": "mailyard-automation-triggers" },
       // The mail-events lane (HAL-3306): Mailyard only produces; Hermes consumes it, with
@@ -151,8 +153,8 @@
         "dead_letter_queue": "mailyard-webhooks-dlq"
       },
       {
-        // Inbound messages whose filing failed after the raw copy was stored. The ledger row stays
-        // `failed` after the last retry and can be reprocessed from POST /v1/inbound/{id}/reprocess.
+        // Inbound messages whose filing failed after the raw copy was stored: retried for about 14 hours,
+        // then set aside and queued again by the cron. POST /v1/inbound/{id}/reprocess tries at once.
         "queue": "mailyard-inbound",
         "max_batch_size": 5,
         "max_retries": 10,
@@ -171,7 +173,11 @@
         "max_batch_size": 25,
         "max_retries": 10,
         "dead_letter_queue": "mailyard-automation-triggers-dlq"
-      }
+      },
+      // Set aside in R2 rather than dropped after four days. No dead-letter queue of their own: the only
+      // way to fail is R2 being down, so they retry for as long as Queues allows.
+      { "queue": "mailyard-inbound-dlq", "max_batch_size": 25, "max_retries": 100 },
+      { "queue": "mailyard-email-events-dlq", "max_batch_size": 100, "max_retries": 100 }
     ]
   },
   // Hourly: the delivery-events watchdog (src/workers/scheduled.ts).

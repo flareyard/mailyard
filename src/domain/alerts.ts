@@ -19,6 +19,7 @@ export const AUTO_CLEAR: Partial<Record<AlertKind, number>> = {
   export_ready: 24 * HOUR,
   domain_activated: 7 * 24 * HOUR,
   import_failed: 7 * 24 * HOUR,
+  storage_failed: 7 * 24 * HOUR,
 }
 
 type AlertRow = typeof alerts.$inferSelect

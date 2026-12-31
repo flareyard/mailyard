@@ -57,6 +57,7 @@ import { Route as AppSettingsBrandRouteImport } from './routes/_app/settings/bra
 import { Route as AppSettingsDangerRouteImport } from './routes/_app/settings/danger'
 import { Route as AppSettingsDataRouteImport } from './routes/_app/settings/data'
 import { Route as AppSettingsGmailModeRouteImport } from './routes/_app/settings/gmail-mode'
+import { Route as AppSettingsInboundRouteImport } from './routes/_app/settings/inbound'
 import { Route as AppSettingsMailboxesRouteImport } from './routes/_app/settings/mailboxes'
 import { Route as AppSettingsMembersRouteImport } from './routes/_app/settings/members'
 import { Route as AppSettingsRulesRouteImport } from './routes/_app/settings/rules'
@@ -348,6 +349,11 @@ const AppSettingsDataRoute = AppSettingsDataRouteImport.update({
 const AppSettingsGmailModeRoute = AppSettingsGmailModeRouteImport.update({
   id: '/gmail-mode',
   path: '/gmail-mode',
+  getParentRoute: () => AppSettingsRoute,
+} as any)
+const AppSettingsInboundRoute = AppSettingsInboundRouteImport.update({
+  id: '/inbound',
+  path: '/inbound',
   getParentRoute: () => AppSettingsRoute,
 } as any)
 const AppSettingsMailboxesRoute = AppSettingsMailboxesRouteImport.update({
@@ -683,6 +689,7 @@ export interface FileRoutesByFullPath {
   '/settings/danger': typeof AppSettingsDangerRoute
   '/settings/data': typeof AppSettingsDataRoute
   '/settings/gmail-mode': typeof AppSettingsGmailModeRoute
+  '/settings/inbound': typeof AppSettingsInboundRoute
   '/settings/mailboxes': typeof AppSettingsMailboxesRoute
   '/settings/members': typeof AppSettingsMembersRoute
   '/settings/rules': typeof AppSettingsRulesRoute
@@ -773,6 +780,7 @@ export interface FileRoutesByTo {
   '/settings/danger': typeof AppSettingsDangerRoute
   '/settings/data': typeof AppSettingsDataRoute
   '/settings/gmail-mode': typeof AppSettingsGmailModeRoute
+  '/settings/inbound': typeof AppSettingsInboundRoute
   '/settings/mailboxes': typeof AppSettingsMailboxesRoute
   '/settings/members': typeof AppSettingsMembersRoute
   '/settings/rules': typeof AppSettingsRulesRoute
@@ -876,6 +884,7 @@ export interface FileRoutesById {
   '/_app/settings/danger': typeof AppSettingsDangerRoute
   '/_app/settings/data': typeof AppSettingsDataRoute
   '/_app/settings/gmail-mode': typeof AppSettingsGmailModeRoute
+  '/_app/settings/inbound': typeof AppSettingsInboundRoute
   '/_app/settings/mailboxes': typeof AppSettingsMailboxesRoute
   '/_app/settings/members': typeof AppSettingsMembersRoute
   '/_app/settings/rules': typeof AppSettingsRulesRoute
@@ -979,6 +988,7 @@ export interface FileRouteTypes {
     | '/settings/danger'
     | '/settings/data'
     | '/settings/gmail-mode'
+    | '/settings/inbound'
     | '/settings/mailboxes'
     | '/settings/members'
     | '/settings/rules'
@@ -1069,6 +1079,7 @@ export interface FileRouteTypes {
     | '/settings/danger'
     | '/settings/data'
     | '/settings/gmail-mode'
+    | '/settings/inbound'
     | '/settings/mailboxes'
     | '/settings/members'
     | '/settings/rules'
@@ -1171,6 +1182,7 @@ export interface FileRouteTypes {
     | '/_app/settings/danger'
     | '/_app/settings/data'
     | '/_app/settings/gmail-mode'
+    | '/_app/settings/inbound'
     | '/_app/settings/mailboxes'
     | '/_app/settings/members'
     | '/_app/settings/rules'
@@ -1577,6 +1589,13 @@ declare module '@tanstack/react-router' {
       path: '/gmail-mode'
       fullPath: '/settings/gmail-mode'
       preLoaderRoute: typeof AppSettingsGmailModeRouteImport
+      parentRoute: typeof AppSettingsRoute
+    }
+    '/_app/settings/inbound': {
+      id: '/_app/settings/inbound'
+      path: '/inbound'
+      fullPath: '/settings/inbound'
+      preLoaderRoute: typeof AppSettingsInboundRouteImport
       parentRoute: typeof AppSettingsRoute
     }
     '/_app/settings/mailboxes': {
@@ -2150,6 +2169,7 @@ interface AppSettingsRouteChildren {
   AppSettingsDangerRoute: typeof AppSettingsDangerRoute
   AppSettingsDataRoute: typeof AppSettingsDataRoute
   AppSettingsGmailModeRoute: typeof AppSettingsGmailModeRoute
+  AppSettingsInboundRoute: typeof AppSettingsInboundRoute
   AppSettingsMailboxesRoute: typeof AppSettingsMailboxesRoute
   AppSettingsMembersRoute: typeof AppSettingsMembersRoute
   AppSettingsRulesRoute: typeof AppSettingsRulesRoute
@@ -2171,6 +2191,7 @@ const AppSettingsRouteChildren: AppSettingsRouteChildren = {
   AppSettingsDangerRoute: AppSettingsDangerRoute,
   AppSettingsDataRoute: AppSettingsDataRoute,
   AppSettingsGmailModeRoute: AppSettingsGmailModeRoute,
+  AppSettingsInboundRoute: AppSettingsInboundRoute,
   AppSettingsMailboxesRoute: AppSettingsMailboxesRoute,
   AppSettingsMembersRoute: AppSettingsMembersRoute,
   AppSettingsRulesRoute: AppSettingsRulesRoute,

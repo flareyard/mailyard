@@ -7,6 +7,7 @@ import { Database } from "../services/Database.ts"
 import { Governor } from "../services/Governor.ts"
 import { clearAlert, clearAlertsExcept, expireNotices, raiseAlert } from "./alerts.ts"
 import { recheckDomain } from "./domains.ts"
+import { syncInboundAlert } from "./inboundAlert.ts"
 import { reputation, usage } from "./insights.ts"
 import { syncDeadLetterAlert } from "./webhooks.ts"
 
@@ -23,7 +24,12 @@ import { syncDeadLetterAlert } from "./webhooks.ts"
  * - `quota_80`, `quota_100`: today's sends against the daily quota, when the quota is known.
  * - `webhook_dead_letter`, `automation_failed`: brought up to date, so they clear when the dead letters
  *   or failed runs are gone.
- * - Notices past their time (`export_ready`, `domain_activated`, `import_failed`) are cleared.
+ * - `inbound_undelivered`: mail that is stored but in no mailbox (src/domain/inboundAlert.ts).
+ * - Notices past their time (`export_ready`, `domain_activated`, `import_failed`, `storage_failed`) are
+ *   cleared.
+ *
+ * When the database refuses writes no alert can be raised or cleared, so the sweep says that and stops.
+ * src/domain/storageWatch.ts tells the owner, without the database.
  */
 
 const DAY = 86_400_000
@@ -38,13 +44,18 @@ const step = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>) =>
   )
 
 export const sweepAlerts = Effect.fn("alerts.sweep")(function* (now = Date.now()) {
+  const database = yield* Database
+  const storage = yield* step("storage", database.writeProbe)
+  if (storage.endsWith("failed")) return [storage, "nothing else swept: alerts can't be saved"]
   return [
+    storage,
     yield* step("domains", sweepDomains()),
     yield* step("reputation", sweepReputation()),
     yield* step("spikes", sweepSpikes(now)),
     yield* step("quota", sweepQuota()),
     yield* step("webhooks", sweepDeadLetters()),
     yield* step("automations", sweepAutomationFailures()),
+    yield* step("inbound", syncInboundAlert({ now })),
     yield* step("notices", expireNotices(now)),
   ]
 })
@@ -60,10 +71,15 @@ const sweepDomains = () =>
         .limit(DOMAINS_PER_SWEEP)
         .all(),
     )
+    let failed = 0
     for (const d of due)
       yield* recheckDomain(d.id).pipe(
-        Effect.catchCause((cause) => Effect.logWarning(`alerts sweep: could not recheck ${d.id}`, cause)),
+        Effect.catchCause((cause) => {
+          failed += 1
+          return Effect.logWarning(`alerts sweep: could not recheck ${d.id}`, cause)
+        }),
       )
+    if (failed > 0) return yield* Effect.fail(new Error(`${failed} of ${due.length} rechecks failed`))
   })
 
 const sweepReputation = () =>

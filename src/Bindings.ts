@@ -13,6 +13,8 @@ export interface Env {
   readonly WEBHOOK_QUEUE: Queue<{ readonly deliveryId: string }>
   /** Inbound messages whose filing failed after the raw copy was stored; the consumer retries them. */
   readonly INBOUND_QUEUE: Queue<InboundJob>
+  /** Delivery events come from Cloudflare; Mailyard only puts back the ones it had set aside. */
+  readonly EMAIL_EVENTS_QUEUE: Queue<unknown>
   /** Drafts whose send time has come, handed from a mailbox's alarm to the sender. */
   readonly MAILBOX_SEND_QUEUE: Queue<{
     readonly mailboxId: string

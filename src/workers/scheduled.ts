@@ -8,22 +8,38 @@ import { pruneHourlyStats } from "../domain/insights.ts"
 import { purgeSystemCopies } from "../domain/outbox.ts"
 import { snapshotAudience } from "../domain/overview.ts"
 import { pruneSessions } from "../domain/sessions.ts"
+import { watchStorage } from "../domain/storageWatch.ts"
 import { syncWithCloudflare } from "../domain/suppressions.ts"
 import { ensureDeletionStarted } from "../domain/workspaceDeletion.ts"
 import { pruneOAuth } from "../oauth/grants.ts"
 import { deletionInstanceId } from "../workflows/workspaceDeletion.ts"
 import { runtimeFor } from "./inbound.ts"
+import { replayParked } from "./parked.ts"
 
 /**
- * The hourly cron: checks that every sending domain's delivery events are reaching Mailyard, sweeps
+ * First of all: can the database save? If not, the owner is told by email (nothing below can raise an
+ * alert). If it can, queue messages set aside while it couldn't go back on their queues.
+ */
+const checkStorage = watchStorage().pipe(
+  Effect.tap((state) =>
+    state === "ok" ? Effect.void : Effect.logError(`cron: the database refuses writes (${state})`),
+  ),
+  Effect.flatMap((state) => (state === "ok" ? replayParked() : Effect.succeed(0))),
+  Effect.tap((n) => (n > 0 ? Effect.logInfo(`cron: ${n} set-aside messages queued again`) : Effect.void)),
+  Effect.catchCause((cause) => Effect.logError("cron: storage check failed", cause)),
+)
+
+/**
+ * The hourly cron: checks that the database saves, then that every sending domain's delivery events are reaching Mailyard, sweeps
  * automations (date triggers whose hour it is; segment triggers at 02:00 UTC), and syncs the
  * suppression list with Cloudflare's when Mailyard can read it, then sweeps the alerts whose
  * condition is a state (src/domain/alertSweep.ts).
  */
 export const handleScheduled = (env: Env) =>
   runtimeFor(env).runPromise(
-    sweepAutomations()
+    checkStorage
       .pipe(
+        Effect.andThen(sweepAutomations()),
         Effect.tap((report) => Effect.logInfo(`cron: automations ${report.join(", ") || "nothing due"}`)),
         Effect.catchCause((cause) => Effect.logError("cron: automation sweep failed", cause)),
         Effect.andThen(watchEventCoverage()),
@@ -43,7 +59,11 @@ export const handleScheduled = (env: Env) =>
         ),
         Effect.catchCause((cause) => Effect.logError("cron: suppression sync failed", cause)),
         Effect.andThen(sweepAlerts()),
-        Effect.tap((report) => Effect.logInfo(`cron: alerts ${report.join(", ")}`)),
+        Effect.tap((report) =>
+          report.some((r) => r.endsWith("failed"))
+            ? Effect.logError(`cron: alerts ${report.join(", ")}`)
+            : Effect.logInfo(`cron: alerts ${report.join(", ")}`),
+        ),
         Effect.catchCause((cause) => Effect.logError("cron: alert sweep failed", cause)),
         Effect.andThen(snapshotAudience()),
         Effect.catchCause((cause) => Effect.logError("cron: audience snapshot failed", cause)),

@@ -4114,7 +4114,7 @@ export interface components {
             /** @description The request's id, also in the x-request-id header: quote it when asking for help. */
             requestId?: string;
             /** @enum {string} */
-            database: "unreachable";
+            database: "unreachable" | "read-only";
         };
     };
     responses: never;
@@ -6141,7 +6141,7 @@ export interface operations {
                             /** @enum {string} */
                             kind: "email" | "webhook";
                             target: string;
-                            kinds?: ("delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending")[];
+                            kinds?: ("delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending" | "inbound_undelivered" | "storage_failed")[];
                             /** @enum {string} */
                             minSeverity: "info" | "warning" | "critical";
                         }[];
@@ -6196,7 +6196,7 @@ export interface operations {
                         /** @enum {string} */
                         kind: "email" | "webhook";
                         target: string;
-                        kinds?: ("delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending")[];
+                        kinds?: ("delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending" | "inbound_undelivered" | "storage_failed")[];
                         /** @enum {string} */
                         minSeverity: "info" | "warning" | "critical";
                     }[];
@@ -6216,7 +6216,7 @@ export interface operations {
                             /** @enum {string} */
                             kind: "email" | "webhook";
                             target: string;
-                            kinds?: ("delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending")[];
+                            kinds?: ("delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending" | "inbound_undelivered" | "storage_failed")[];
                             /** @enum {string} */
                             minSeverity: "info" | "warning" | "critical";
                         }[];
@@ -8288,7 +8288,7 @@ export interface operations {
     "inbound.list": {
         parameters: {
             query?: {
-                status?: "received" | "filed" | "rejected" | "held" | "failed" | "consumed";
+                status?: "received" | "filed" | "rejected" | "held" | "failed" | "consumed" | "undelivered";
                 cursor?: string;
                 limit?: string;
             };
@@ -20219,7 +20219,7 @@ export interface operations {
         parameters: {
             query?: {
                 status?: "open" | "resolved" | "all";
-                kind?: "delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending";
+                kind?: "delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending" | "inbound_undelivered" | "storage_failed";
                 severity?: "info" | "warning" | "critical";
                 cursor?: string;
                 limit?: string;
@@ -20240,10 +20240,10 @@ export interface operations {
                         alerts: {
                             id: string;
                             /**
-                             * @description What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed. Notices clear after a while: export_ready (a day), domain_activated and import_failed (a week).
+                             * @description What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed, inbound_undelivered (mail that is stored but in no mailbox). Notices clear after a while: export_ready (a day), domain_activated, import_failed and storage_failed (a week).
                              * @enum {string}
                              */
-                            kind: "delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending";
+                            kind: "delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending" | "inbound_undelivered" | "storage_failed";
                             /** @enum {string} */
                             severity: "info" | "warning" | "critical";
                             title: string;
@@ -20328,10 +20328,10 @@ export interface operations {
                     "application/json": {
                         id: string;
                         /**
-                         * @description What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed. Notices clear after a while: export_ready (a day), domain_activated and import_failed (a week).
+                         * @description What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed, inbound_undelivered (mail that is stored but in no mailbox). Notices clear after a while: export_ready (a day), domain_activated, import_failed and storage_failed (a week).
                          * @enum {string}
                          */
-                        kind: "delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending";
+                        kind: "delivery_events_missing" | "campaign_paused" | "dns_drift" | "reputation_warning" | "reputation_at_risk" | "bounce_spike" | "complaint_spike" | "quota_80" | "quota_100" | "webhook_dead_letter" | "import_failed" | "export_ready" | "domain_activated" | "automation_failed" | "approval_pending" | "inbound_undelivered" | "storage_failed";
                         /** @enum {string} */
                         severity: "info" | "warning" | "critical";
                         title: string;

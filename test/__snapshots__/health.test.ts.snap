@@ -1557,6 +1557,7 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
           "database": {
             "enum": [
               "unreachable",
+              "read-only",
             ],
             "type": "string",
           },
@@ -4050,7 +4051,7 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
             "name": "kind",
             "required": false,
             "schema": {
-              "description": "What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed. Notices clear after a while: export_ready (a day), domain_activated and import_failed (a week).",
+              "description": "What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed, inbound_undelivered (mail that is stored but in no mailbox). Notices clear after a while: export_ready (a day), domain_activated, import_failed and storage_failed (a week).",
               "enum": [
                 "delivery_events_missing",
                 "campaign_paused",
@@ -4067,6 +4068,8 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                 "domain_activated",
                 "automation_failed",
                 "approval_pending",
+                "inbound_undelivered",
+                "storage_failed",
               ],
               "type": "string",
             },
@@ -4149,7 +4152,7 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                             "type": "string",
                           },
                           "kind": {
-                            "description": "What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed. Notices clear after a while: export_ready (a day), domain_activated and import_failed (a week).",
+                            "description": "What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed, inbound_undelivered (mail that is stored but in no mailbox). Notices clear after a while: export_ready (a day), domain_activated, import_failed and storage_failed (a week).",
                             "enum": [
                               "delivery_events_missing",
                               "campaign_paused",
@@ -4166,6 +4169,8 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                               "domain_activated",
                               "automation_failed",
                               "approval_pending",
+                              "inbound_undelivered",
+                              "storage_failed",
                             ],
                             "type": "string",
                           },
@@ -4472,7 +4477,7 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                       "type": "string",
                     },
                     "kind": {
-                      "description": "What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed. Notices clear after a while: export_ready (a day), domain_activated and import_failed (a week).",
+                      "description": "What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed, inbound_undelivered (mail that is stored but in no mailbox). Notices clear after a while: export_ready (a day), domain_activated, import_failed and storage_failed (a week).",
                       "enum": [
                         "delivery_events_missing",
                         "campaign_paused",
@@ -4489,6 +4494,8 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                         "domain_activated",
                         "automation_failed",
                         "approval_pending",
+                        "inbound_undelivered",
+                        "storage_failed",
                       ],
                       "type": "string",
                     },
@@ -50705,6 +50712,7 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                 "held",
                 "failed",
                 "consumed",
+                "undelivered",
               ],
               "type": "string",
             },
@@ -90067,6 +90075,8 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                                 "domain_activated",
                                 "automation_failed",
                                 "approval_pending",
+                                "inbound_undelivered",
+                                "storage_failed",
                               ],
                               "type": "string",
                             },
@@ -90226,6 +90236,8 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                               "domain_activated",
                               "automation_failed",
                               "approval_pending",
+                              "inbound_undelivered",
+                              "storage_failed",
                             ],
                             "type": "string",
                           },
@@ -90313,6 +90325,8 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                                 "domain_activated",
                                 "automation_failed",
                                 "approval_pending",
+                                "inbound_undelivered",
+                                "storage_failed",
                               ],
                               "type": "string",
                             },

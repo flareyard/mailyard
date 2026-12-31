@@ -19,6 +19,10 @@ export class Database extends Context.Service<
   {
     readonly db: Db
     readonly ping: Effect.Effect<void, DatabaseError>
+    /** Saves one small row. A database can answer reads and refuse writes: a full D1 account does. */
+    readonly writeProbe: Effect.Effect<void, DatabaseError>
+    /** `writeProbe`, asked at most once a minute (every 10 s while it fails), for the public health check. */
+    readonly writable: Effect.Effect<void, DatabaseError>
     query<A>(operation: string, run: (db: Db) => Promise<A>): Effect.Effect<A, DatabaseError>
   }
 >()("mailyard/Database") {
@@ -29,7 +33,31 @@ export class Database extends Context.Service<
       const db = drizzle(DB, { schema })
       const query = <A>(operation: string, run: (db: Db) => Promise<A>) =>
         Effect.tryPromise({ try: () => run(db), catch: (cause) => new DatabaseError({ operation, cause }) })
+      const writeProbe = Effect.tryPromise({
+        try: () =>
+          DB.prepare(
+            "insert into settings (key, value, updated_at) values ('write_probe', '{}', ?1) on conflict (key) do update set updated_at = ?1",
+          )
+            .bind(Date.now())
+            .run(),
+        catch: (cause) => new DatabaseError({ operation: "writeProbe", cause }),
+      }).pipe(Effect.asVoid)
+      let last: { readonly at: number; readonly error: DatabaseError | null } | null = null
+      const writable = Effect.suspend(() => {
+        if (last && Date.now() - last.at < (last.error ? 10_000 : 60_000))
+          return last.error ? Effect.fail(last.error) : Effect.void
+        const remember = (error: DatabaseError | null) =>
+          Effect.sync(() => {
+            last = { at: Date.now(), error }
+          })
+        return writeProbe.pipe(
+          Effect.tap(() => remember(null)),
+          Effect.tapError(remember),
+        )
+      })
       return Database.of({
+        writeProbe,
+        writable,
         db,
         query,
         ping: Effect.tryPromise({
