@@ -66,8 +66,10 @@ bun run deploy
 2. Creates any queue `wrangler.jsonc` names that doesn't exist, with its dead-letter queue.
 3. Deploys the Worker. Wrangler provisions the `mailyard` D1 database and the `mailyard-store` bucket by name. `wrangler.jsonc` has no resource ids, so don't commit any ids Wrangler writes back.
 4. Applies the D1 migrations.
-5. Sets `UNSUBSCRIBE_KEY`, `WEBHOOK_SIGNING_KEY` and `FILE_SIGNING_KEY` if they're missing. Each is a fresh random value piped straight to Wrangler, never printed or saved.
+5. Sets `UNSUBSCRIBE_KEY`, `WEBHOOK_SIGNING_KEY` and `FILE_SIGNING_KEY` if they're missing. Each is a fresh random value piped straight to Wrangler, never printed or saved. If Wrangler can't say which are set, the deploy stops rather than replace a key in use.
 6. Prints a one-time **claim link** (`/claim#token=…`) while nobody has claimed the workspace. Open it, name the workspace and yourself, and you're its owner, signed in. No admin key is pasted. `bun run claim-link https://<your address>` prints a new link and voids the old one.
+
+**Locked out?** Sign-in links are emailed, so a workspace whose sending isn't set up, or whose owner has lost that inbox, has no way in from the browser. `bun run owner-link https://<your address>` prints a one-time sign-in link for the owner, good for 15 minutes. It needs Wrangler signed in to the account Mailyard runs in, and leaves an entry in the audit log.
 
 **Optional.** Each of these turns on one extra screen (`.dev.vars.example` lists them). Set them with `printf %s "$VALUE" | wrangler secret put NAME`, so the value never lands in your shell history:
 

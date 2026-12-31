@@ -22,6 +22,7 @@
     "dev": "wrangler dev",
     "deploy": "bun scripts/deploy.ts",
     "claim-link": "bun scripts/deploy.ts --claim-link",
+    "owner-link": "bun scripts/deploy.ts --owner-link",
     "build": "bun run web:build && wrangler deploy --dry-run --outdir dist",
     "db:generate": "drizzle-kit generate",
     "smoke:prod": "bun tools/smoke/prod.ts",
