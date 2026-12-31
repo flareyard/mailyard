@@ -8,7 +8,7 @@ import latin1 from "../fixtures/eml/charset-latin1.eml?raw"
 import sjis from "../fixtures/eml/charset-shift-jis.eml?raw"
 import inline from "../fixtures/eml/inline-image.eml?raw"
 import alternative from "../fixtures/eml/multipart-alternative.eml?raw"
-import { deepMessage, largeMessage } from "./messages.ts"
+import { deepMessage, largeMessage, simpleMessage } from "./messages.ts"
 
 const parse = (raw: string | Uint8Array) =>
   Effect.runPromise(parseMessage(typeof raw === "string" ? new TextEncoder().encode(raw) : raw))
@@ -119,13 +119,23 @@ describe("parseMessage: golden fixtures", () => {
   })
 
   it("broken MIME: still yields what can be read rather than failing", async () => {
-    const m = await parse(broken)
+    const m = await parse(broken.replace(/this line is not a header\r?\n/, ""))
     expect(m.subject).toBe("Broken but readable")
     expect(m.messageId).toBe("<broken-without-brackets@example.net>")
     expect(m.date).toBeNull()
     expect(m.text).toContain("The body still reads.")
     expect(m.attachments.map((a) => a.filename)).toEqual(["data.bin"])
     expect(m.from).toEqual({ name: null, address: "broken@example.net" })
+  })
+
+  it("broken headers: a line that isn't one ends them, and the rest is kept as text", async () => {
+    // As Python's parser reads it, so what we check is what other mail software sees (postal-mime 4.1.4).
+    const m = await parse(broken)
+    expect(m.from).toEqual({ name: null, address: "broken@example.net" })
+    expect(m.subject).toBe("Broken but readable")
+    expect(m.messageId).toBeNull()
+    expect(m.text).toContain("Message-ID: broken-without-brackets@example.net")
+    expect(m.text).toContain("The body still reads.")
   })
 
   it("a near-25 MiB message: parses, and the large attachment comes through byte for byte", async () => {
@@ -139,6 +149,37 @@ describe("parseMessage: golden fixtures", () => {
     expect(big?.content[0]).toBe(payload[0])
     expect(big?.content[payload.byteLength - 1]).toBe(payload[payload.byteLength - 1])
   }, 60_000)
+
+  /** A Subject of many short encoded words, the shape HAL-3994 is about. */
+  const encodedSubject = (kilobytes: number) => {
+    const word = `=?utf-8?B?${btoa("abcdefghijklmnopqrstuvwxyz0123")}?=`
+    return Array(Math.floor((kilobytes * 1024) / (word.length + 3)))
+      .fill(word)
+      .join("\r\n ")
+  }
+
+  it("headers past the limit fail as ParseFailed, before they are decoded", async () => {
+    const exit = await parseExit(simpleMessage({ subject: encodedSubject(300) }))
+    expect(exit._tag).toBe("Failure")
+    expect(JSON.stringify(exit)).toContain("Maximum header size")
+  })
+
+  it("headers under the limit still parse, however they are encoded", async () => {
+    const m = await parse(simpleMessage({ subject: encodedSubject(200) }))
+    expect(m.subject.startsWith("abcdefghijklmnopqrstuvwxyz0123abc")).toBe(true)
+    // 1,500 recipients is a large real message.
+    const to = Array.from({ length: 1500 }, (_, i) => `Person ${i} <person-${i}@a-long-domain.example.org>`)
+    expect((await parse(simpleMessage({ to: to.join(",\r\n ") }))).to).toHaveLength(1500)
+  })
+
+  it("never reads a sender's domain as cut short at a space or a comment", async () => {
+    for (const from of [
+      "<pay@bank.test .evil.test>",
+      "<pay@bank.test\u2003.evil.test>",
+      "<pay@bank.test(x).evil.test>",
+    ])
+      expect((await parse(simpleMessage({ from }))).from?.address, from).not.toBe("pay@bank.test")
+  })
 
   it("a message nested past the limit fails as ParseFailed instead of throwing", async () => {
     const exit = await parseExit(deepMessage(80))

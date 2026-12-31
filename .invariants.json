@@ -1,0 +1,37 @@
+{
+  "_help": "Profile for the invariant-review skill. Patterns are Python regexes. See references/profile.md in the skill.",
+  "required": false,
+  "skip": ["src/docs/content\\.gen\\.ts", "web/src/routeTree\\.gen\\.ts", "web/src/api/", "/fixtures?[./-]"],
+  "client_paths": "^web/src/",
+  "server_paths": "^src/",
+  "handlers": [
+    "src/workers/queue\\.ts",
+    "src/workers/inbound\\.ts",
+    "src/workers/scheduled\\.ts",
+    "src/workflows/",
+    "src/objects/"
+  ],
+  "state": {
+    "columns": ["status", "stage"],
+    "guards": [],
+    "modules": []
+  },
+  "money": { "names": null, "floor": null, "floor_why": null, "price_names": null },
+  "tenancy": { "tables": [], "owner": ["mailbox_id"], "exempt": [] },
+  "big_tables": [
+    "messages_out",
+    "message_recipients",
+    "events",
+    "message_events",
+    "inbound_messages",
+    "inbound_deliveries",
+    "contacts",
+    "webhook_deliveries",
+    "audit"
+  ],
+  "migrations": {
+    "dirs": ["migrations/"],
+    "engine": "sqlite",
+    "note": "Append-only. A shipped migration is never edited; apply it before deploying the code that needs it."
+  }
+}

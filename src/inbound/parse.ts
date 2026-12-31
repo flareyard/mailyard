@@ -61,10 +61,13 @@ export class ParseFailed extends Schema.TaggedError<ParseFailed>()("ParseFailed"
   reason: Schema.String,
 }) {}
 
-/** Bounds that keep a hostile message from exhausting the isolate. A message over them fails to parse and is kept raw. */
+/**
+ * Bounds that keep a hostile message from exhausting the isolate. A message over them fails to parse and is kept raw.
+ * `maxHeadersSize` counts every part's headers together. Real mail carries a few tens of KB.
+ */
 export const PARSE_LIMITS = {
   maxNestingDepth: 64,
-  maxHeadersSize: 2 * 1024 * 1024,
+  maxHeadersSize: 256 * 1024,
   maxPartCount: 2_000,
   maxRfc822NestingDepth: 4,
   maxForwardedAddresses: 2_000,
