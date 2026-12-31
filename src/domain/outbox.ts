@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schedule from "effect/Schedule"
@@ -10,7 +10,6 @@ import {
   type Attachment,
   BlobStore,
   Ids,
-  InvalidMessage,
   type Outgoing,
   type SendError,
   Sender,
@@ -76,8 +75,16 @@ export const pinTemplate = Effect.fn("outbox.pinTemplate")(function* (request: T
   }
 })
 
-/** Giving up on a deferred message after this many attempts marks it failed. */
+/** Giving up on a deferred message after this many attempts marks it failed, about two hours in. */
 export const MAX_ATTEMPTS = 8
+
+/**
+ * How long a message waits for the account's daily quota, tried hourly and not counted as attempts. The
+ * quota comes back at midnight UTC, and a backlog can use up more than one day's.
+ */
+export const QUOTA_PATIENCE_MS = 3 * 24 * 3_600_000
+/** Mailyard's own mail is a sign-in link or a notice, stale by then, and its stored copy is purged at 24 h. */
+const SYSTEM_QUOTA_PATIENCE_MS = 20 * 3_600_000
 
 /** "Name <email>" or a bare address. */
 export const parseParty = (raw: string): Party => {
@@ -547,6 +554,8 @@ export const attempt = Effect.fn("outbox.attempt")(function* (
   id: string,
   message: Outgoing,
   previousAttempts: number,
+  /** How much longer it may wait for the quota; a first attempt always has some left. */
+  quotaPatienceMs = QUOTA_PATIENCE_MS,
 ) {
   const database = yield* Database
   const sender = yield* Sender
@@ -639,16 +648,18 @@ export const attempt = Effect.fn("outbox.attempt")(function* (
     e._tag === "SendSuppressed"
       ? "SendSuppressed: recipient is on the suppression list"
       : `${e._tag}: ${messageOf(e)}`
-  const retryable = error._tag === "SendDeferred" || error._tag === "QuotaExceeded"
-  if (retryable && attempts < MAX_ATTEMPTS) {
+  const forQuota = error._tag === "QuotaExceeded"
+  if (forQuota ? quotaPatienceMs > 0 : error._tag === "SendDeferred" && attempts < MAX_ATTEMPTS) {
     // Quota resets daily; anything else backs off exponentially from a minute.
-    const delay = error._tag === "QuotaExceeded" ? 3600 : 60 * 2 ** (attempts - 1)
+    const delay = forQuota ? 3600 : 60 * 2 ** (attempts - 1)
+    // Waiting for the quota says nothing about the message, so it keeps its tries for real faults.
+    const counts = forQuota ? Math.max(previousAttempts, 1) : attempts
     yield* database.query("messagesOut.deferred", (db) =>
       db
         .update(messagesOut)
         .set({
           status: "deferred",
-          attempts,
+          attempts: counts,
           error: describe(error),
           nextAttemptAt: now + delay * 1000,
           updatedAt: now,
@@ -661,7 +672,7 @@ export const attempt = Effect.fn("outbox.attempt")(function* (
       messageId: id,
       recipient: message.to[0]?.email ?? null,
       reason: describe(error),
-      attempts,
+      attempts: counts,
       retryInSeconds: delay,
       ...(yield* sourceOf(id)),
     })
@@ -719,7 +730,71 @@ export const attempt = Effect.fn("outbox.attempt")(function* (
 const messageOf = (e: SendError) =>
   e._tag === "InvalidMessage" ? e.reason : e._tag === "SendSuppressed" ? e.recipients.join(", ") : e.message
 
-/** The send queue's consumer: try a deferred message again. Returns what happened. */
+/** Settles what hangs off a message once a retry has decided it: its recipients, and who's watching. */
+const settleRetried = Effect.fn("outbox.settleRetried")(function* (
+  row: Pick<
+    typeof messagesOut.$inferSelect,
+    "id" | "stream" | "mailboxId" | "mailboxMessageId" | "recipient" | "subject"
+  >,
+  status: "sent" | "deferred" | "failed" | "rejected",
+) {
+  yield* settleRecipients(row.id, status, ["queued", "deferred"])
+  yield* settleSystemCopy(row.id, row.stream, status)
+  // Its copy has been in Sent since the first try, so the mailbox has to hear that it never went.
+  if ((status === "failed" || status === "rejected") && row.mailboxId && row.mailboxMessageId)
+    yield* publishMailEvent({
+      type: "delivery",
+      mailboxId: row.mailboxId,
+      kind: status,
+      outId: row.id,
+      recipient: row.recipient,
+      subject: row.subject,
+      bounce: null,
+      smtpResponse: null,
+      at: Date.now(),
+    })
+})
+
+/** Ends a message that can't be tried again, unless something settled it first. */
+const giveUp = Effect.fn("outbox.giveUp")(function* (
+  row: typeof messagesOut.$inferSelect,
+  error: string,
+  now: number,
+) {
+  const closed = yield* (yield* Database).query("messagesOut.giveUp", (db) =>
+    db
+      .update(messagesOut)
+      .set({ status: "failed", error, nextAttemptAt: null, updatedAt: now })
+      .where(
+        and(
+          eq(messagesOut.id, row.id),
+          eq(messagesOut.status, row.status),
+          isNull(messagesOut.cfMessageId),
+          row.nextAttemptAt === null
+            ? isNull(messagesOut.nextAttemptAt)
+            : eq(messagesOut.nextAttemptAt, row.nextAttemptAt),
+        ),
+      )
+      .returning({ id: messagesOut.id })
+      .get(),
+  )
+  if (!closed) return false
+  yield* emitSafely("message.failed", {
+    messageId: row.id,
+    recipient: row.recipient,
+    reason: error,
+    attempts: row.attempts,
+    ...(yield* sourceOf(row.id)),
+  })
+  yield* settleRetried(row, "failed")
+  return true
+})
+
+/**
+ * The send queue's consumer: try a deferred message again. Returns what happened. The run that clears
+ * `nextAttemptAt` holds the message, so two jobs for it can't both send; one that dies holding it leaves
+ * a row `sweepStrandedSends` closes, because nothing can say whether it went.
+ */
 export const retryDeferred = Effect.fn("outbox.retryDeferred")(function* (id: string) {
   const database = yield* Database
   const store = yield* BlobStore
@@ -729,16 +804,96 @@ export const retryDeferred = Effect.fn("outbox.retryDeferred")(function* (id: st
   // Already sent, failed, or gone: the job is stale, nothing to do.
   // A row with a Cloudflare message id was accepted; Cloudflare retries its own deferrals, and a
   // resend from here would deliver twice.
-  if (row?.status !== "deferred" || !row.renderedKey || row.cfMessageId !== null) return "skipped"
-  const blob = yield* store.get(row.renderedKey)
+  if (row?.status !== "deferred" || row.nextAttemptAt === null || row.cfMessageId !== null) return "skipped"
+  const now = Date.now()
+  const blob = row.renderedKey ? yield* store.get(row.renderedKey) : Option.none()
   if (Option.isNone(blob)) {
-    return yield* new InvalidMessage({ reason: `Rendered copy ${row.renderedKey} is missing from storage.` })
+    const closed = yield* giveUp(row, "InvalidMessage: its rendered copy is missing from storage", now)
+    return closed ? "failed" : "skipped"
   }
   const message = decodeRendered(new TextDecoder().decode(blob.value.body))
-  const status = yield* attempt(id, message, row.attempts)
+  const due = row.nextAttemptAt
+  const claimed = yield* database.query("messagesOut.claimRetry", (db) =>
+    db
+      .update(messagesOut)
+      .set({ nextAttemptAt: null, updatedAt: now })
+      .where(
+        and(
+          eq(messagesOut.id, id),
+          eq(messagesOut.status, "deferred"),
+          eq(messagesOut.nextAttemptAt, due),
+          isNull(messagesOut.cfMessageId),
+        ),
+      )
+      .returning({ id: messagesOut.id })
+      .get(),
+  )
+  if (!claimed) return "skipped"
+  const patience = row.stream === "system" ? SYSTEM_QUOTA_PATIENCE_MS : QUOTA_PATIENCE_MS
+  const status = yield* attempt(id, message, row.attempts, row.createdAt + patience - now)
   yield* counted(row.stream)(status)
-  yield* settleSystemCopy(id, row.stream, status)
+  yield* settleRetried(row, status)
   return status
+})
+
+/** A retry this late lost its job, and a send this quiet lost its run. */
+const STRANDED_MS = 3_600_000
+/** Each kind, an hour: a long outage's backlog drains over a few sweeps. */
+const STRANDED_PER_SWEEP = 200
+
+/**
+ * The hourly sweep for sends nothing is working on any more: a deferred message whose queue job was lost
+ * (its retries ran out during an outage) goes back on the queue, and one whose run died while Email
+ * Service may have had it is closed as unconfirmed, because sending it again could deliver it twice.
+ */
+export const sweepStrandedSends = Effect.fn("outbox.sweepStranded")(function* (now = Date.now()) {
+  const database = yield* Database
+  const queue = yield* SendQueue
+  const before = now - STRANDED_MS
+  // Written out, so `messages_out_open` serves it: a partial index can't be matched to bound values.
+  const open = sql`${messagesOut.cfMessageId} is null and ${messagesOut.status} in ('queued', 'deferred')`
+  const late = yield* database.query("messagesOut.requeueLate", (db) =>
+    db
+      .update(messagesOut)
+      .set({ nextAttemptAt: now })
+      .where(
+        and(
+          eq(messagesOut.status, "deferred"),
+          isNull(messagesOut.cfMessageId),
+          // d1: bounded: a subquery, which binds only its own few values.
+          inArray(
+            messagesOut.id,
+            db
+              .select({ id: messagesOut.id })
+              .from(messagesOut)
+              .where(
+                and(open, sql`${messagesOut.status} = 'deferred'`, lt(messagesOut.nextAttemptAt, before)),
+              )
+              .orderBy(asc(messagesOut.nextAttemptAt))
+              .limit(STRANDED_PER_SWEEP),
+          ),
+        ),
+      )
+      .returning({ id: messagesOut.id })
+      .all(),
+  )
+  yield* Effect.forEach(late, (row) => queue.enqueue({ messageId: row.id }, 0), { discard: true })
+  const dead = yield* database.query("messagesOut.deadRuns", (db) =>
+    db
+      .select()
+      .from(messagesOut)
+      .where(
+        and(
+          open,
+          isNull(messagesOut.nextAttemptAt),
+          sql`coalesce(${messagesOut.updatedAt}, ${messagesOut.createdAt}) < ${before}`,
+        ),
+      )
+      .limit(STRANDED_PER_SWEEP)
+      .all(),
+  )
+  const closed = yield* Effect.forEach(dead, (row) => giveUp(row, SEND_UNCONFIRMED, now))
+  return { requeued: late.length, unconfirmed: closed.filter(Boolean).length }
 })
 
 /** Counts for the message log's filters. */
@@ -767,14 +922,24 @@ const envelopeCopy = Effect.fn("outbox.envelopeCopy")(function* (key: string | n
   return Option.isNone(blob) ? null : decodeRendered(new TextDecoder().decode(blob.value.body))
 })
 
-/** Recipients still `queued` move with the message once it's accepted or refused as a whole. */
-const settleRecipients = (id: string, status: "sent" | "deferred" | "failed" | "rejected") =>
+/**
+ * Recipients still `queued` move with the message once it's accepted or refused as a whole. After a retry,
+ * so do the ones the first try left `deferred`; otherwise that is Cloudflare's word on one of them, and stays.
+ */
+const settleRecipients = (
+  id: string,
+  status: "sent" | "deferred" | "failed" | "rejected",
+  from: ReadonlyArray<"queued" | "deferred"> = ["queued"],
+) =>
   Effect.gen(function* () {
     yield* (yield* Database).query("messageRecipients.sent", (db) =>
       db
         .update(messageRecipients)
         .set({ status, at: Date.now() })
-        .where(and(eq(messageRecipients.messageId, id), eq(messageRecipients.status, "queued")))
+        .where(
+          // d1: bounded: two statuses at most.
+          and(eq(messageRecipients.messageId, id), inArray(messageRecipients.status, from)),
+        )
         .run(),
     )
   })
@@ -814,7 +979,10 @@ export const priorMailboxSend = Effect.fn("outbox.priorMailboxSend")(function* (
     const filed = row.attempts > 1
     if (!filed) return { outcome: "refused" as const, error: row.error ?? row.status }
   }
-  yield* settleRecipients(row.id, row.status === "deferred" ? "deferred" : "sent")
+  yield* settleRecipients(
+    row.id,
+    row.status === "deferred" || row.status === "failed" || row.status === "rejected" ? row.status : "sent",
+  )
   return {
     outcome: "accepted" as const,
     status: row.status,

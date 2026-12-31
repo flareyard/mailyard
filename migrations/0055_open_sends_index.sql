@@ -1,0 +1,1 @@
+CREATE INDEX `messages_out_open` ON `messages_out` (`status`,`next_attempt_at`) WHERE cf_message_id is null and status in ('queued', 'deferred');

@@ -5,7 +5,7 @@ import { sweepAlerts } from "../domain/alertSweep.ts"
 import { pruneKeyUsage } from "../domain/apiKeys.ts"
 import { watchEventCoverage } from "../domain/eventCoverage.ts"
 import { pruneHourlyStats } from "../domain/insights.ts"
-import { purgeSystemCopies } from "../domain/outbox.ts"
+import { purgeSystemCopies, sweepStrandedSends } from "../domain/outbox.ts"
 import { snapshotAudience } from "../domain/overview.ts"
 import { pruneSessions } from "../domain/sessions.ts"
 import { watchStorage } from "../domain/storageWatch.ts"
@@ -75,6 +75,15 @@ export const handleScheduled = (env: Env) =>
         Effect.asVoid,
       )
       .pipe(
+        Effect.andThen(sweepStrandedSends()),
+        Effect.tap((s) =>
+          s.requeued + s.unconfirmed > 0
+            ? Effect.logWarning(
+                `cron: stranded sends, ${s.requeued} queued again, ${s.unconfirmed} closed as unconfirmed`,
+              )
+            : Effect.void,
+        ),
+        Effect.catchCause((cause) => Effect.logError("cron: stranded sends not swept", cause)),
         Effect.andThen(purgeSystemCopies()),
         Effect.catchCause((cause) => Effect.logError("cron: system mail copies not purged", cause)),
         Effect.andThen(pruneOAuth()),
