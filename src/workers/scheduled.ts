@@ -5,6 +5,7 @@ import { sweepAlerts } from "../domain/alertSweep.ts"
 import { pruneKeyUsage } from "../domain/apiKeys.ts"
 import { watchEventCoverage } from "../domain/eventCoverage.ts"
 import { pruneHourlyStats } from "../domain/insights.ts"
+import { purgeSystemCopies } from "../domain/outbox.ts"
 import { snapshotAudience } from "../domain/overview.ts"
 import { pruneSessions } from "../domain/sessions.ts"
 import { syncWithCloudflare } from "../domain/suppressions.ts"
@@ -54,6 +55,8 @@ export const handleScheduled = (env: Env) =>
         Effect.asVoid,
       )
       .pipe(
+        Effect.andThen(purgeSystemCopies()),
+        Effect.catchCause((cause) => Effect.logError("cron: system mail copies not purged", cause)),
         Effect.andThen(pruneOAuth()),
         Effect.catchCause((cause) => Effect.logError("cron: oauth prune failed", cause)),
       )

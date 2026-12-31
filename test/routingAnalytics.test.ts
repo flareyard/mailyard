@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers"
 import { afterEach, describe, expect, it } from "vitest"
 import type { Env } from "../src/Bindings.ts"
+import { ROOT } from "../src/domain/apiKeys.ts"
 import { inboundStats } from "../src/domain/overview.ts"
 import { clearUpstreamCache, isRejection } from "../src/domain/routingAnalytics.ts"
 import { runtimeFor } from "../src/workers/inbound.ts"
@@ -84,7 +85,7 @@ describe("Email Routing's rejections in the inbound stats (HAL-3393)", () => {
       })
     }) as typeof fetch
     const bindings = { ...env, CLOUDFLARE_ANALYTICS_TOKEN: "analytics-token" } as Env
-    const stats = await runtimeFor(bindings).runPromise(inboundStats("7d"))
+    const stats = await runtimeFor(bindings).runPromise(inboundStats("7d", ROOT))
     expect(stats.rejected).toMatchObject({ dmarcFail: 6, authFail: 2, upstreamRejected: 8, rbl: null })
     expect(stats.rejected.upstream).toMatchObject({ connected: true, reason: null })
     expect(stats.rejected.upstream.zones).toBeGreaterThanOrEqual(1)
@@ -99,7 +100,7 @@ describe("Email Routing's rejections in the inbound stats (HAL-3393)", () => {
       return Response.json({ data: null, errors: [{ message: "not authorized for that zone" }] })
     }) as typeof fetch
     const bindings = { ...env, CLOUDFLARE_ANALYTICS_TOKEN: "analytics-token" } as Env
-    const stats = await runtimeFor(bindings).runPromise(inboundStats("90d"))
+    const stats = await runtimeFor(bindings).runPromise(inboundStats("90d", ROOT))
     expect(stats.rejected).toMatchObject({ dmarcFail: null, upstream: { connected: false } })
     expect(stats.rejected.upstream.reason).toContain("not authorized")
   })

@@ -11,12 +11,14 @@ import { Bindings } from "../Bindings.ts"
 import { inboundDeliveries, inboundMessages, mailboxes, mailboxRules } from "../db/schema.ts"
 import { looksLikeReport, parseReport, unpack } from "../dmarc/parse.ts"
 import { domainForReportAddress, storeReport } from "../dmarc/reports.ts"
+import type { Caller } from "../domain/apiKeys.ts"
 import { CATEGORY_LABELS, categorize } from "../domain/assistant.ts"
 import { publishMailEvent } from "../domain/mailEvents.ts"
 import { PROBE_LOCAL, recordProbeArrival } from "../domain/testSend.ts"
 import { oneClickUnsubscribe, tokenFromSubject, UNSUBSCRIBE_LOCAL } from "../domain/unsubscribe.ts"
 import { emitSafely } from "../domain/webhooks.ts"
 import { BlobStore, Ids } from "../kit/index.ts"
+import { readableInbound } from "../mail/access.ts"
 import { callMailbox } from "../mail/rpc.ts"
 import { BODY_TEXT_LIMIT, type InboundDelivery } from "../mailbox/types.ts"
 import { notifyNewMail } from "../push/notifications.ts"
@@ -657,12 +659,25 @@ export const summarize = (row: InboundRow): InboundSummary => ({
   filedAt: row.filedAt,
 })
 
-export const getInbound = (id: string) => ledger(id).pipe(Effect.map(summarize))
+/** One ledger row, if the caller may read it; another mailbox's row is as missing as one that never was. */
+export const getInbound = Effect.fn("inbound.get")(function* (id: string, caller: Caller) {
+  const database = yield* Database
+  const row = yield* database.query("inbound.readable", (db) =>
+    db
+      .select()
+      .from(inboundMessages)
+      .where(and(eq(inboundMessages.id, id), readableInbound(caller)))
+      .get(),
+  )
+  if (!row) return yield* new InboundNotFound({ id })
+  return summarize(row)
+})
 
 export const listInbound = Effect.fn("inbound.list")(function* (filter: {
   readonly status?: InboundRow["status"] | undefined
   readonly cursor?: string | undefined
   readonly limit: number
+  readonly caller: Caller
 }) {
   const database = yield* Database
   const [cursorAt, cursorId] = filter.cursor ? filter.cursor.split(":") : []
@@ -672,6 +687,7 @@ export const listInbound = Effect.fn("inbound.list")(function* (filter: {
       .from(inboundMessages)
       .where(
         and(
+          readableInbound(filter.caller),
           filter.status ? eq(inboundMessages.status, filter.status) : undefined,
           cursorAt && cursorId
             ? or(

@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { campaignAudience, campaignChecks, findCampaign } from "../campaigns/campaigns.ts"
@@ -20,7 +20,7 @@ import { searchMail } from "../domain/workspaceSearch.ts"
 import { applyThreadAction, createDraftNow, type ThreadAction } from "../http/mailHandlers.ts"
 import { renderReport } from "../http/templateHandlers.ts"
 import { BlobStore, Ids } from "../kit/index.ts"
-import { requireMailbox } from "../mail/access.ts"
+import { readableSent, requireMailbox } from "../mail/access.ts"
 import { bodyTextOf } from "../mail/compose.ts"
 import { fileUrl, signFileToken } from "../mail/files.ts"
 import { callMailbox } from "../mail/rpc.ts"
@@ -784,11 +784,15 @@ const WORKSPACE_TOOLS: ReadonlyArray<Tool> = [
     scope: "read",
     input: Schema.Struct({ messageId: Schema.String }),
     annotations: reads("Message status"),
-    run: (input: { messageId: string }) =>
+    run: (input: { messageId: string }, caller) =>
       Effect.gen(function* () {
         const database = yield* Database
         const row = yield* database.query("mcp.message", (db) =>
-          db.select().from(messagesOut).where(eq(messagesOut.id, input.messageId)).get(),
+          db
+            .select()
+            .from(messagesOut)
+            .where(and(eq(messagesOut.id, input.messageId), readableSent(caller)))
+            .get(),
         )
         if (!row) return yield* new ToolRefused({ message: `No message ${input.messageId}.` })
         const events = yield* database.query("mcp.messageEvents", (db) =>

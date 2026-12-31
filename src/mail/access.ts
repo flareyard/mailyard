@@ -1,7 +1,15 @@
-import { and, eq } from "drizzle-orm"
+import { and, eq, isNull, notInArray, or, type SQL, sql } from "drizzle-orm"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
-import { mailboxes, mailboxMembers, mailboxPeople, members } from "../db/schema.ts"
+import {
+  inboundDeliveries,
+  inboundMessages,
+  mailboxes,
+  mailboxMembers,
+  mailboxPeople,
+  members,
+  messagesOut,
+} from "../db/schema.ts"
 import type { Caller, Scope } from "../domain/apiKeys.ts"
 import { HOLDS_MAIL } from "../domain/mailboxes.ts"
 import { can, isManager, SEES_ALL_MAILBOXES } from "../domain/permissions.ts"
@@ -66,6 +74,35 @@ export const membershipsOf = Effect.fn("mail.membershipsOf")(function* (caller: 
       )
   return new Map(rows.map((r) => [r.mailboxId, r.role as MailboxRole]))
 })
+
+/** The ids of the mailboxes a caller was given, as a subquery: it binds one parameter however many there are. */
+const givenMailboxes = (caller: Caller): SQL =>
+  caller.member
+    ? sql`(select ${mailboxPeople.mailboxId} from ${mailboxPeople} where ${mailboxPeople.memberId} = ${caller.keyId})`
+    : sql`(select ${mailboxMembers.mailboxId} from ${mailboxMembers} where ${mailboxMembers.apiKeyId} = ${caller.keyId})`
+
+/**
+ * Which `messages_out` rows a caller may read, as a condition; undefined when it's all of them. The
+ * workspace's own sends (API, campaigns, automations) need no mailbox; mail sent from a mailbox needs
+ * that mailbox, as opening it there does.
+ */
+export const readableSent = (caller: Caller): SQL | undefined =>
+  seesAllMailboxes(caller)
+    ? undefined
+    : or(
+        and(isNull(messagesOut.mailboxId), notInArray(messagesOut.stream, ["mailbox", "reply"])),
+        sql`${messagesOut.mailboxId} in ${givenMailboxes(caller)}`,
+      )
+
+/**
+ * Which `inbound_messages` rows a caller may read, as a condition; undefined when it's all of them. A
+ * row that resolved to no mailbox (bounced, held) is the workspace's, for callers who see every mailbox.
+ */
+export const readableInbound = (caller: Caller): SQL | undefined =>
+  seesAllMailboxes(caller)
+    ? undefined
+    : sql`(exists (select 1 from json_each(${inboundMessages.resolution}, '$.mailboxIds') where value in ${givenMailboxes(caller)})
+        or exists (select 1 from ${inboundDeliveries} where ${inboundDeliveries.inboundId} = ${inboundMessages.id} and ${inboundDeliveries.mailboxId} in ${givenMailboxes(caller)}))`
 
 /** The people who own a mailbox, for a viewer's refusal ("ask Ada or Grace"). */
 const ownersOf = Effect.fn("mail.owners")(function* (mailboxId: string) {

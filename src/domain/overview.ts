@@ -323,7 +323,7 @@ const closedDays = (days: ReadonlyArray<string>) =>
     return out
   })
 
-export const inboundStats = Effect.fn("overview.inbound")(function* (range: StatsRange) {
+export const inboundStats = Effect.fn("overview.inbound")(function* (range: StatsRange, caller: Caller) {
   const now = Date.now()
   const days = daysOf(range, now)
   const today = dayKey(now)
@@ -404,7 +404,8 @@ export const inboundStats = Effect.fn("overview.inbound")(function* (range: Stat
       rejected: c.workspace.rejected,
       spam: [...c.byMailbox.values()].reduce((n, m) => n + m.spam, 0),
     })),
-    topSenders: [...senders]
+    // Who writes in is mailbox mail: named only to callers who read every mailbox.
+    topSenders: (seesAllMailboxes(caller) ? [...senders] : [])
       .map(([address, n]) => ({ address, received: n }))
       .sort((a, b) => b.received - a.received)
       .slice(0, 10),

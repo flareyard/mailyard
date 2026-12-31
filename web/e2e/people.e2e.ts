@@ -1,14 +1,17 @@
 /**
  * People end to end (HAL-3361) against a running Mailyard, through the real invite screen:
- * the admin key claims the workspace (once) and invites a sender → the invitation's link is read from the
- * message log → a fresh browser opens /invite/{token}, sees the workspace and role, accepts with a name → it
+ * the admin key claims the workspace (once) and invites a sender → the invitation's link is read from
+ * the copy the in-memory sender leaves in the local bucket (the message log never shows it) → a fresh browser opens /invite/{token}, sees the workspace and role, accepts with a name → it
  * lands signed in as that person, with role "sender" from /v1/me → the same link then shows "already used".
  *
  *   MAILYARD_E2E_BASE=http://127.0.0.1:8811 MAILYARD_E2E_KEY=… bun e2e/people.e2e.ts
  *
- * Needs MAILYARD_SYSTEM_FROM set on that Mailyard so invitations send (MAILYARD_SENDER=memory keeps them local).
+ * Needs MAILYARD_SYSTEM_FROM set on that Mailyard so invitations send, and MAILYARD_SENDER=memory so they stay local.
+ * MAILYARD_E2E_STATE is that Mailyard's `wrangler dev --persist-to` folder, when it isn't the default.
  * Local only: it claims the workspace and creates members. Never point it at production.
  */
+import { execFileSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { chromium } from "@playwright/test"
 
 const base = process.env.MAILYARD_E2E_BASE ?? "http://127.0.0.1:8787"
@@ -58,8 +61,19 @@ const log = (await (await admin("/v1/messages?stream=system&limit=10")).json()) 
 }
 const msg = log.messages.find((m) => m.recipient === email)
 if (!msg) fail("the invitation isn't in the message log")
-const detail = JSON.stringify(await (await admin(`/v1/messages/${msg?.id}`)).json())
-const link = detail.match(/https?:\/\/[^"\\\s]*\/invite\/[A-Za-z0-9_-]+/)?.[0]
+const detail = (await (await admin(`/v1/messages/${msg?.id}`)).json()) as { rendered: unknown }
+if (detail.rendered !== null) fail("the message log shows the body of Mailyard's own mail")
+const state = process.env.MAILYARD_E2E_STATE
+const copy = execFileSync(
+  "bunx",
+  [
+    ..."wrangler r2 object get --local --pipe".split(" "),
+    `mailyard-store/dev/sent/${email}.json`,
+    ...(state ? ["--persist-to", state] : []),
+  ],
+  { cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8" },
+)
+const link = copy.match(/https?:\/\/[^"\\\s]*\/invite\/[A-Za-z0-9_-]+/)?.[0]
 if (!link) fail("no /invite/{token} link in the invitation")
 const path = new URL(link as string).pathname
 step(`the invitation links to the app route ${path.replace(/[^/]+$/, "{token}")}`)
