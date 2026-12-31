@@ -8,6 +8,7 @@ import { type FormEvent, useEffect, useState } from "react"
 import { useCapabilities } from "../auth/capabilities.ts"
 import { EmailLinkForm } from "../auth/EmailLinkForm.tsx"
 import { FLAREYARD_ERRORS, type FlareyardError, isFlareyardError } from "../auth/flareyard.ts"
+import { pathHere } from "../auth/returnPath.ts"
 import { keyLooksValid, type SignInError, signInError, useSessionActions } from "../auth/session.ts"
 import { fixturesEnabled } from "../fixtures/mode.ts"
 import { AuthLayout } from "../ui/AuthLayout.tsx"
@@ -19,12 +20,13 @@ import { RequestId } from "../ui/Panel.tsx"
 type Search = { next?: string; error?: "session-expired" | FlareyardError }
 
 export const Route = createFileRoute("/sign-in")({
-  validateSearch: (s: Record<string, unknown>): Search => ({
-    ...(typeof s.next === "string" && s.next.startsWith("/") && !s.next.startsWith("//")
-      ? { next: s.next }
-      : {}),
-    ...(s.error === "session-expired" || isFlareyardError(s.error) ? { error: s.error } : {}),
-  }),
+  validateSearch: (s: Record<string, unknown>): Search => {
+    const next = pathHere(s.next)
+    return {
+      ...(next ? { next } : {}),
+      ...(s.error === "session-expired" || isFlareyardError(s.error) ? { error: s.error } : {}),
+    }
+  },
   component: SignIn,
 })
 
