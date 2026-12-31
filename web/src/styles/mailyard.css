@@ -703,6 +703,10 @@ a.funnel-row:hover{background:var(--gray-100)}
 .empty-icon{width:44px;height:44px;border-radius:var(--radius-medium);display:grid;place-items:center;border:1px solid var(--my-border);background:var(--gray-100);color:var(--my-muted)}
 .empty h3{font:var(--text-heading-16);letter-spacing:var(--text-heading-16-tracking)}
 .empty p{color:var(--my-muted);max-width:40ch;font:var(--text-copy-14)}
+/* A route that threw (ui/RouteError.tsx): in the page area, or alone outside the app's frame. */
+.route-error{margin:auto;padding:48px 16px}.route-error p{max-width:52ch}.route-error .cluster{justify-content:center;margin-top:8px}
+.route-error-page{min-height:100dvh;display:grid;place-items:center}
+@media (max-width:767px),(pointer:coarse){.route-error .btn{min-height:44px}}
 .error-block{display:flex;flex-direction:column;gap:10px;align-items:flex-start;padding:16px;border-radius:var(--radius-medium);background:var(--red-100);border:1px solid var(--red-400);width:100%}
 .error-block h3{font:var(--text-heading-14);display:flex;gap:8px;align-items:center}
 .error-block h3 .icon{color:var(--red-800)}

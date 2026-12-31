@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client"
 import { ApiError } from "./api/client.ts"
 import { parseSearch, stringifySearch } from "./audience/kit/search.ts"
 import { routeTree } from "./routeTree.gen.ts"
+import { RouteError } from "./ui/RouteError.tsx"
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -25,6 +26,7 @@ const router = createRouter({
   routeTree,
   context: { queryClient },
   defaultPreload: "intent",
+  defaultErrorComponent: RouteError,
   scrollRestoration: true,
   // Lists as repeated keys, like the API takes them (`field=…&field=…`); see audience/kit/search.ts.
   parseSearch,

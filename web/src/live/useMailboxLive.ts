@@ -2,9 +2,11 @@
  * One socket per mailbox for the life of the app, shared by every component that asks. Frames with counts
  * update the folder counts in the query cache, so the sidebar's unread badges move without polling.
  */
+
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { fixturesEnabled } from "../fixtures/mode.ts"
+import { changeLoaded } from "../lib/cache.ts"
 import { type FolderCount, type LiveFrame, type LiveStatus, MailboxSocket } from "./socket.ts"
 
 const sockets = new Map<string, { socket: MailboxSocket; users: number }>()
@@ -29,11 +31,9 @@ export function useMailboxLive(mailboxId: string | undefined, onFrame?: (f: Live
     const offStatus = socket.onStatus(setStatus)
     const offFrame = socket.onFrame((f) => {
       if (Array.isArray(f.counts)) {
-        qc.setQueryData(foldersKey(mailboxId), (old: { folders: FolderCount[] } | undefined) =>
-          old
-            ? { ...old, folders: f.counts as FolderCount[] }
-            : { folders: f.counts as FolderCount[], labels: [] },
-        )
+        const folders = f.counts
+        // The first frame usually beats `GET …/folders`, which also carries the labels and smart folders.
+        changeLoaded<{ folders: FolderCount[] }>(qc, foldersKey(mailboxId), (old) => ({ ...old, folders }))
       }
       if (f.type === "reset") qc.invalidateQueries({ queryKey: ["mailboxes", mailboxId] })
       onFrame?.(f)

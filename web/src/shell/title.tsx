@@ -4,12 +4,13 @@
  */
 import { createContext, useContext, useEffect } from "react"
 
-export const PageTitleContext = createContext<(t: string | null) => void>(() => {})
+/** Null outside the app's frame. */
+export const PageTitleContext = createContext<((t: string | null) => void) | null>(null)
 
 export function usePageTitle(title: string) {
   const set = useContext(PageTitleContext)
   useEffect(() => {
-    set(title)
-    return () => set(null)
+    set?.(title)
+    return () => set?.(null)
   }, [set, title])
 }
