@@ -307,6 +307,7 @@ export const MAILBOX_ERRORS = [
   "label_exists",
   "unknown_label",
   "draft_locked",
+  "draft_changed",
   /** The caller may use the mailbox but not do this to someone else's thing (a note). */
   "forbidden",
 ] as const

@@ -55,7 +55,7 @@ type MailHttp<E> = E extends MailboxMissing | RuleNotFound | TransferNotFound
 
 /**
  * Maps mail errors to HTTP: a missing mailbox is 404, no access is 403, the mailbox's own refusals by
- * code (not_found 404, label_exists and draft_locked 409, the rest 400), bad compose or send input 400.
+ * code (not_found 404, label_exists, draft_locked and draft_changed 409, the rest 400), bad compose or send input 400.
  * Storage and Durable Object failures are faults and surface as 500s.
  */
 export const mailErrors = <A, E, R>(self: Effect.Effect<A, E, R>) =>
@@ -89,7 +89,7 @@ export const mailErrors = <A, E, R>(self: Effect.Effect<A, E, R>) =>
         }
         case "MailboxRefused":
           if (err.code === "not_found") return new NotFound({ message: err.message ?? "Not found." })
-          if (err.code === "label_exists" || err.code === "draft_locked")
+          if (err.code === "label_exists" || err.code === "draft_locked" || err.code === "draft_changed")
             return new Conflict({ message: err.message ?? "Conflict." })
           if (err.code === "forbidden") return new Forbidden({ message: err.message ?? "Forbidden" })
           return new InvalidRequest({ field: "request", message: err.message ?? "Invalid request." })

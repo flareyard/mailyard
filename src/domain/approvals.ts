@@ -2,12 +2,14 @@ import { and, eq } from "drizzle-orm"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { apiKeys, approvals, mailboxes } from "../db/schema.ts"
+import { callMailbox } from "../mail/rpc.ts"
 import { sendDraft } from "../mail/send.ts"
 import { Database } from "../services/Database.ts"
 import { countSends, settlePending } from "./agents.ts"
 import { type Caller, isRevoked, type Scope } from "./apiKeys.ts"
 import { recordAudit } from "./audit.ts"
-import { sendTransactional, type TransactionalRequest } from "./outbox.ts"
+import { sha256 } from "./crypto.ts"
+import { previewTransactional, sendTransactional, type TransactionalRequest } from "./outbox.ts"
 import { emitSafely } from "./webhooks.ts"
 
 /**
@@ -19,9 +21,9 @@ import { emitSafely } from "./webhooks.ts"
 export class ApprovalNotFound extends Schema.TaggedError<ApprovalNotFound>()("ApprovalNotFound", {
   id: Schema.String,
 }) {}
-/** Already decided, or its key was revoked since (409). */
+/** Already decided, its key was revoked, or its draft changed since (409). */
 export class ApprovalClosed extends Schema.TaggedError<ApprovalClosed>()("ApprovalClosed", {
-  reason: Schema.Literals(["decided", "key-revoked"]),
+  reason: Schema.Literals(["decided", "key-revoked", "changed"]),
   message: Schema.String,
 }) {}
 
@@ -35,6 +37,83 @@ const find = Effect.fn("approvals.find")(function* (id: string) {
 })
 
 export const getApproval = find
+
+type Row = typeof approvals.$inferSelect
+
+/** The draft's version when the send was asked for; null for a transactional send. */
+const heldVersion = (row: Row) => {
+  const version = row.kind === "draft" ? row.request.draftVersion : null
+  return typeof version === "number" ? version : null
+}
+
+export const withVersion = (row: Row) => ({ ...row, draftVersion: heldVersion(row) })
+
+/**
+ * The emails a held transactional send would put out now, and a fingerprint of all of them. Stored contact
+ * details fill in {{variables}} and can change while it waits, so approving can name what was read.
+ */
+const rendered = Effect.fn("approvals.rendered")(function* (row: Row) {
+  const emails = yield* previewTransactional(row.request as unknown as TransactionalRequest)
+  return { emails, fingerprint: yield* Effect.promise(() => sha256(JSON.stringify(emails))) }
+})
+
+/** What a held transactional send contains, for the person deciding. Attachments go without their bytes. */
+export const askedFor = Effect.fn("approvals.asked")(function* (row: Row) {
+  if (row.kind !== "transactional") return null
+  const r = row.request as unknown as TransactionalRequest & { readonly templateName?: string }
+  // Once decided, contacts and brand may have moved on: the sent copies say what went out.
+  const now =
+    row.status === "pending"
+      ? yield* rendered(row).pipe(
+          Effect.map(({ emails, fingerprint }) => ({
+            preview: emails[0] ?? null,
+            fingerprint,
+            problem: null,
+          })),
+          // It can't be sent as it stands either, so say why instead of failing the read.
+          Effect.catchTags({
+            SendRequestInvalid: (e) =>
+              Effect.succeed({ preview: null, fingerprint: null, problem: e.message as string | null }),
+            TemplateMissing: (e) =>
+              Effect.succeed({
+                preview: null,
+                fingerprint: null,
+                problem: `Template ${r.templateName ?? e.template}: ${e.reason}.` as string | null,
+              }),
+          }),
+        )
+      : { preview: null, fingerprint: null, problem: null }
+  return {
+    ...now,
+    headers: r.headers ?? null,
+    body: r.body ?? null,
+    template: r.template
+      ? { id: r.template, name: r.templateName ?? r.template, version: r.templateVersion ?? null }
+      : null,
+    data: r.data ?? null,
+    replyTo: r.reply ?? null,
+    attachments: (r.attachments ?? []).map((a) => ({
+      filename: a.filename,
+      contentType: a.contentType,
+      size: Math.floor((a.content.replace(/[\s=]/g, "").length * 3) / 4),
+    })),
+  }
+})
+
+/**
+ * The version of a held draft that this yes covers: the one the person says they read, else the one
+ * that was asked for. The key that asked can still edit its draft, so anything else is refused.
+ */
+const approvedVersion = Effect.fn("approvals.version")(function* (row: Row, seen: number | undefined) {
+  const draft = yield* callMailbox(row.mailboxId ?? "", (stub) => stub.draft(row.draftId ?? ""))
+  const version = seen ?? heldVersion(row)
+  if (draft && draft.updatedAt !== version)
+    return yield* new ApprovalClosed({
+      reason: "changed",
+      message: "This draft was changed after it was read. Check it again, then approve it or reject it.",
+    })
+  return draft
+})
 
 /** Marks it decided, only if it's still pending, so two people deciding at once can't both win. */
 const claim = Effect.fn("approvals.claim")(function* (
@@ -57,7 +136,11 @@ const claim = Effect.fn("approvals.claim")(function* (
 })
 
 /** `POST /v1/approvals/{id}/approve`: sends it, as the key that asked. */
-export const approveSend = Effect.fn("approvals.approve")(function* (decider: Caller, id: string) {
+export const approveSend = Effect.fn("approvals.approve")(function* (
+  decider: Caller,
+  id: string,
+  seen: { readonly draftVersion?: number | undefined; readonly fingerprint?: string | undefined } = {},
+) {
   const row = yield* find(id)
   if (row.status !== "pending")
     return yield* new ApprovalClosed({ reason: "decided", message: `This send was already ${row.status}.` })
@@ -70,7 +153,29 @@ export const approveSend = Effect.fn("approvals.approve")(function* (decider: Ca
       reason: "key-revoked",
       message: "The key that asked was revoked, so its send can't go out. Reject it instead.",
     })
+  const draft = row.kind === "draft" ? yield* approvedVersion(row, seen.draftVersion) : null
+  if (row.kind === "transactional" && seen.fingerprint !== undefined) {
+    if ((yield* rendered(row)).fingerprint !== seen.fingerprint)
+      return yield* new ApprovalClosed({
+        reason: "changed",
+        message:
+          "This email would now come out differently from the one that was read. Check it again, then approve it or reject it.",
+      })
+  }
   yield* claim(id, "approved", decider.keyId, null)
+  // A person may have edited the draft before saying yes: the record says what they approved.
+  if (draft)
+    yield* database.query("approvals.approvedDraft", (db) =>
+      db
+        .update(approvals)
+        .set({
+          subject: draft.subject.slice(0, 998),
+          recipients: [...draft.to, ...draft.cc, ...draft.bcc].map((p) => p.address),
+          from: draft.from ?? row.from,
+        })
+        .where(eq(approvals.id, id))
+        .run(),
+    )
   const asker: Caller = { keyId: key.id, kind: key.kind, scopes: key.scopes as ReadonlyArray<Scope> }
   const sent = yield* Effect.gen(function* () {
     if (row.kind === "transactional") {
@@ -101,6 +206,7 @@ export const approveSend = Effect.fn("approvals.approve")(function* (decider: Ca
       track: options.track,
       origin: options.origin ?? null,
       approved: true,
+      version: draft?.updatedAt,
     })
     yield* countSends(row.keyId, 1)
     return { sendAt: result.sendAt, undoUntil: result.undoUntil }

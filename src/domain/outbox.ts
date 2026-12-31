@@ -24,10 +24,10 @@ import { SendQueue } from "../services/SendQueue.ts"
 import { renderTemplate, type TemplateSource } from "../templates/render.ts"
 import { instrument } from "../tracking/track.ts"
 import { getBrand } from "./brand.ts"
-import { isBlocked, upsertContact } from "./contacts.ts"
+import { isBlocked, previewContact, upsertContact } from "./contacts.ts"
 import { bumpDailyStat } from "./deliveryEvents.ts"
 import { publishMailEvent } from "./mailEvents.ts"
-import { resolveForSend } from "./templates.ts"
+import { resolveForSend, TemplateMissing } from "./templates.ts"
 import { emitSafely } from "./webhooks.ts"
 import { DELETING_ERROR, pendingDeletion } from "./workspaceDeletion.ts"
 
@@ -45,6 +45,8 @@ export interface TransactionalRequest {
   readonly headers?: Readonly<Record<string, string>> | undefined
   readonly data?: Readonly<Record<string, unknown>> | undefined
   readonly template?: string | undefined
+  /** The template's version, pinned when the send was held: what's approved is what goes. */
+  readonly templateVersion?: number | undefined
   readonly subscribed?: boolean | undefined
   readonly attachments?: ReadonlyArray<{ filename: string; content: string; contentType: string }> | undefined
   /** Opens and clicks to track, and the API origin (a configured tracking origin wins over it). */
@@ -57,6 +59,22 @@ export class SendRequestInvalid extends Schema.TaggedError<SendRequestInvalid>()
   field: Schema.String,
   message: Schema.String,
 }) {}
+
+/**
+ * A request as it can wait for approval: its template is fixed to the version published now, by id, so
+ * publishing another (or renaming one) meanwhile doesn't change what a person said yes to.
+ */
+export const pinTemplate = Effect.fn("outbox.pinTemplate")(function* (request: TransactionalRequest) {
+  if (!request.template) return request
+  const { template, version, source } = yield* resolveForSend(request.template)
+  return {
+    ...request,
+    template: template.id,
+    templateName: template.name,
+    templateVersion: version.version,
+    subject: request.subject ?? source.subject,
+  }
+})
 
 /** Giving up on a deferred message after this many attempts marks it failed. */
 export const MAX_ATTEMPTS = 8
@@ -157,22 +175,15 @@ export const purgeSystemCopies = Effect.fn("outbox.purgeSystemCopies")(function*
 
 const party = (p: Party) => (p.name ? { email: p.email, name: p.name } : { email: p.email })
 
-/**
- * Sends a transactional email to each recipient, Plunk-style: the contact is created or updated, the
- * message rendered against their data, recorded in `messages_out` and stored in R2, then sent. A
- * temporary failure leaves it `deferred` on the send queue instead of failing the request.
- */
-export const sendTransactional = Effect.fn("outbox.sendTransactional")(function* (
-  request: TransactionalRequest,
-) {
-  const database = yield* Database
-  const env = yield* Bindings
-
+/** What a request renders: its template at the version it names, its own subject and body, or both. */
+const templateFor = Effect.fn("outbox.templateFor")(function* (request: TransactionalRequest) {
   let source: TemplateSource
   let templateId: string | undefined
   let templateVersion: number | undefined
   if (request.template) {
-    const resolved = yield* resolveForSend(request.template)
+    const resolved = yield* resolveForSend(request.template, request.templateVersion ?? "published")
+    if (resolved.template.archivedAt !== null)
+      return yield* new TemplateMissing({ template: request.template, reason: "archived" })
     templateId = resolved.template.id
     templateVersion = resolved.version.version
     // Plunk lets a request override the template's subject or body.
@@ -185,6 +196,63 @@ export const sendTransactional = Effect.fn("outbox.sendTransactional")(function*
     if (!request.body) return yield* new SendRequestInvalid({ field: "body", message: "A body is required." })
     source = { kind: "html", subject: request.subject, source: request.body }
   }
+  return { source, templateId, templateVersion }
+})
+
+const renderFor = (
+  source: TemplateSource,
+  contact: { readonly email: string; readonly name: string | null },
+  recipient: Party,
+  merged: Readonly<Record<string, unknown>>,
+  brand: Parameters<typeof renderTemplate>[2],
+) =>
+  Effect.try({
+    try: () =>
+      renderTemplate(
+        source,
+        { ...merged, email: contact.email, name: contact.name ?? recipient.name, data: merged },
+        brand,
+      ),
+    catch: (e) =>
+      new SendRequestInvalid({ field: "template", message: e instanceof Error ? e.message : String(e) }),
+  })
+
+/** The data a recipient's message is rendered with, before what's stored on the contact. */
+const dataFor = (request: TransactionalRequest, recipient: Party) =>
+  recipient.name ? { ...request.data, name: recipient.name } : request.data
+
+/**
+ * Each recipient's email exactly as `sendTransactional` would render it now, without sending, storing or
+ * touching a contact.
+ */
+export const previewTransactional = Effect.fn("outbox.preview")(function* (request: TransactionalRequest) {
+  const { source } = yield* templateFor(request)
+  const brand = yield* getBrand()
+  return yield* Effect.forEach(request.recipients, (recipient) =>
+    Effect.gen(function* () {
+      const contact = yield* previewContact({
+        email: recipient.email,
+        name: recipient.name,
+        data: dataFor(request, recipient),
+      })
+      const { subject, html, text } = yield* renderFor(source, contact, recipient, contact.merged, brand)
+      return { to: contact.email, subject, html, text }
+    }),
+  )
+})
+
+/**
+ * Sends a transactional email to each recipient, Plunk-style: the contact is created or updated, the
+ * message rendered against their data, recorded in `messages_out` and stored in R2, then sent. A
+ * temporary failure leaves it `deferred` on the send queue instead of failing the request.
+ */
+export const sendTransactional = Effect.fn("outbox.sendTransactional")(function* (
+  request: TransactionalRequest,
+) {
+  const database = yield* Database
+  const env = yield* Bindings
+
+  const { source, templateId, templateVersion } = yield* templateFor(request)
   const brand = yield* getBrand()
   const from = request.from ?? (env.DEFAULT_FROM ? parseParty(env.DEFAULT_FROM) : undefined)
   if (!from) {
@@ -225,16 +293,11 @@ export const sendTransactional = Effect.fn("outbox.sendTransactional")(function*
     const { contact, merged } = yield* upsertContact({
       email: recipient.email,
       name: recipient.name,
-      data: recipient.name ? { ...request.data, name: recipient.name } : request.data,
+      data: dataFor(request, recipient),
       subscribed: request.subscribed,
       whenNew: "unsubscribed",
     })
-    const vars = { ...merged, email: contact.email, name: contact.name ?? recipient.name, data: merged }
-    const rendered = yield* Effect.try({
-      try: () => renderTemplate(source, vars, brand),
-      catch: (e) =>
-        new SendRequestInvalid({ field: "template", message: e instanceof Error ? e.message : String(e) }),
-    })
+    const rendered = yield* renderFor(source, contact, recipient, merged, brand)
     const message: Outgoing = {
       from: party(from),
       to: [party(recipient)],

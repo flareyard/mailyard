@@ -10,7 +10,7 @@
  *   alerts                empty · error · bad-target (saving answers 400 on the first webhook row)
  *   integrations/agents/… error · loading · new; the id `agt_missing` answers 404
  *   new agent sheet       the address `hermes@…` answers 409 (taken)
- *   approvals             empty · error · loading
+ *   approvals             empty · error · loading · changed (approving answers 409: it was edited)
  *   audit                 empty · error; paging with Older; `?actor=` filters
  *   data                  `?export=exp_running|exp_gaps|exp_failed|exp_ready`
  *   danger                aliases · export · catch-all (the 409 a mailbox delete answers); `?deleting=1` or
@@ -58,6 +58,7 @@ type Agent = Json<"/v1/agents/{id}", "get">
 type Agents = Json<"/v1/agents", "get">
 type Created = Json<"/v1/agents", "post">
 type Approval = Json<"/v1/approvals", "get">["approvals"][number]
+type ApprovalDetail = Json<"/v1/approvals/{id}", "get">
 type AuditEntry = Json<"/v1/audit", "get">["entries"][number]
 type Audit = Json<"/v1/audit", "get">
 type Export = Json<"/v1/exports/{id}", "get">
@@ -212,6 +213,8 @@ const PENDING: Approval[] = [
     subject: "Re: Can I pay in instalments?",
     from: "Hermes <hermes@coursified.app>",
     status: "pending",
+    // The draft was edited after it was asked for.
+    draftVersion: NOW - 5 * MIN,
     createdAt: NOW - 4 * MIN,
     decidedAt: null,
     decidedBy: null,
@@ -224,10 +227,11 @@ const PENDING: Approval[] = [
     kind: "transactional",
     mailboxId: null,
     draftId: null,
-    recipients: ["kemi.b@outlook.com"],
+    recipients: ["kemi.b@outlook.com", "bola.s@outlook.com"],
     subject: "Your certificate name is updated",
     from: "Hermes <hermes@coursified.app>",
     status: "pending",
+    draftVersion: null,
     createdAt: NOW - 31 * MIN,
     decidedAt: null,
     decidedBy: null,
@@ -250,6 +254,23 @@ const decided = (status: "approved" | "rejected" | "failed"): Approval[] => [
     result: status === "failed" ? null : {},
   },
 ]
+
+const ASKED: NonNullable<ApprovalDetail["asked"]> = {
+  preview: {
+    to: "kemi.b@outlook.com",
+    subject: "Your certificate name is updated",
+    html: "<p>Hi Kemi,</p><p>Your certificate now reads <b>Kemi Balogun</b>. The new PDF is attached.</p>",
+    text: "Hi Kemi,\n\nYour certificate now reads Kemi Balogun. The new PDF is attached.",
+  },
+  fingerprint: "5f2c0f0a9d3e",
+  problem: null,
+  headers: null,
+  body: null,
+  template: { id: "tpl_certificate", name: "certificate-updated", version: 3 },
+  data: null,
+  replyTo: "help@coursified.app",
+  attachments: [{ filename: "certificate.pdf", contentType: "application/pdf", size: 184_320 }],
+}
 
 const DRAFTS: Record<string, string> = {
   drf_01JAH9A1:
@@ -1131,11 +1152,22 @@ export const SETTINGS_AGENTS_OVERRIDES: readonly Override[] = [
     },
   },
   {
+    method: "GET",
+    path: /^\/v1\/approvals\/([^/]+)$/,
+    answer: ([, id = ""]) => {
+      const a = PENDING.find((p) => p.id === id)
+      if (!a) return refusal(404, "NotFound", `Approval ${id} not found.`)
+      return ok({ ...a, asked: a.kind === "transactional" ? ASKED : null } satisfies ApprovalDetail)
+    },
+  },
+  {
     method: "POST",
     path: /^\/v1\/approvals\/([^/]+)\/(approve|reject)$/,
     answer: ([, id = "", verb], body) => {
       const a = PENDING.find((p) => p.id === id)
       if (!a) return refusal(409, "Conflict", "This send was already decided.", { reason: "decided" })
+      if (verb === "approve" && fx() === "changed")
+        return refusal(409, "Conflict", "This draft was changed after it was read.", { reason: "changed" })
       const reason = (body as { reason?: string } | null)?.reason ?? null
       return ok({
         ...a,

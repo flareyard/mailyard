@@ -49,3 +49,14 @@
 .lane-grid {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
 }
+
+/* A held email's text keeps its line breaks and is shown whole; a long one scrolls in place. */
+.approval-email .approval-preview {
+  max-height: 420px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.approval-email .seg {
+  align-self: flex-start;
+}

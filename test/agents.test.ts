@@ -361,6 +361,156 @@ describe("agents (HAL-3460)", () => {
     if (stillOpen?.n === 0) expect(alertAfter?.resolved_at).not.toBeNull()
   })
 
+  it("approves only the version of a draft that was asked for, or that the person read", async () => {
+    const { agent, key } = await createAgent({ requireApproval: true })
+    const path = (draftId: string) => `/v1/mailboxes/${agent.mailbox.id}/drafts/${draftId}`
+    const hold = async () => {
+      const { draftId, res } = await draftAndSend(key, agent.mailbox.id, "dee@example.net")
+      return { draftId, id: (await json<{ approval: { id: string } }>(res)).approval.id }
+    }
+    const approve = (id: string, body?: object) =>
+      call(`/v1/approvals/${id}/approve`, { method: "POST", key: ADMIN, ...(body ? { json: body } : {}) })
+    const stub = env.MAILBOX.get(env.MAILBOX.idFromName(agent.mailbox.id))
+
+    // The agent rewrites it after asking.
+    const first = await hold()
+    const edited = await call(path(first.draftId), {
+      method: "PATCH",
+      key,
+      json: { to: [{ address: "other@example.net" }], bodyText: "Something else" },
+    })
+    expect(edited.status).toBe(200)
+    const refused = await approve(first.id)
+    expect(refused.status).toBe(409)
+    expect(await json<Refusal>(refused)).toMatchObject({ reason: "changed" })
+    expect((await stub.draft(first.draftId))?.status).toBe("draft")
+    const held = await json<Approval & { draftVersion: number; asked: unknown }>(
+      await call(`/v1/approvals/${first.id}`, { key: ADMIN }),
+    )
+    expect(held).toMatchObject({ status: "pending", asked: null })
+    expect(held.draftVersion).toBeLessThan((await stub.draft(first.draftId))?.updatedAt ?? 0)
+
+    // A person who read (or made) the edit approves that version, and the record says what went.
+    const now = (await stub.draft(first.draftId))?.updatedAt
+    const ok = await json<Approval & { recipients: string[] }>(await approve(first.id, { draftVersion: now }))
+    expect(ok).toMatchObject({ status: "approved", recipients: ["other@example.net"] })
+    expect((await stub.draft(first.draftId))?.status).not.toBe("draft")
+
+    // An untouched draft needs no version, and an old one is refused.
+    const second = await hold()
+    expect(await json<Refusal>(await approve(second.id, { draftVersion: 1 }))).toMatchObject({
+      reason: "changed",
+    })
+    expect(await json<Approval>(await approve(second.id))).toMatchObject({ status: "approved" })
+  })
+
+  it("shows what a held send contains, and keeps its template version", async () => {
+    const { key } = await createAgent({ requireApproval: true })
+    const name = `t-${uid()}`
+    const template = await json<{ id: string }>(
+      await call("/v1/templates", {
+        method: "POST",
+        key: ADMIN,
+        json: { name, kind: "html", subject: "Agreed subject", source: "<p>Agreed</p>" },
+      }),
+    )
+    const publish = async () =>
+      expect(
+        (await call(`/v1/templates/${template.id}/publish`, { method: "POST", key: ADMIN })).status,
+      ).toBe(200)
+    await publish()
+    const to = `${uid()}@example.net`
+    const ask = async (json_: object) =>
+      (
+        await json<{ data: { approval: { id: string } } }>(
+          await call("/v1/send", {
+            method: "POST",
+            key,
+            json: { to, from: "hello@mailyard.test", ...json_ },
+          }),
+        )
+      ).data.approval.id
+    const byTemplate = await ask({ template: name, data: { plan: "Pro" } })
+    const own = await ask({
+      subject: "Own",
+      body: "<p>Mine</p>",
+      attachments: [{ filename: "a.txt", content: btoa("hello"), contentType: "text/plain" }],
+    })
+    const read = async (id: string) =>
+      (await json<{ asked: unknown }>(await call(`/v1/approvals/${id}`, { key: ADMIN }))).asked
+    expect(await read(own)).toEqual({
+      preview: expect.objectContaining({
+        to,
+        subject: "Own",
+        html: expect.stringContaining("<p>Mine</p>"),
+        text: "Mine",
+      }),
+      fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+      problem: null,
+      headers: null,
+      body: "<p>Mine</p>",
+      template: null,
+      data: null,
+      replyTo: null,
+      attachments: [{ filename: "a.txt", contentType: "text/plain", size: 5 }],
+    })
+    expect(await read(byTemplate)).toMatchObject({
+      body: null,
+      template: { id: template.id, name, version: 1 },
+      data: { plan: "Pro" },
+    })
+
+    const swapped = await call(`/v1/templates/${template.id}/draft`, {
+      method: "PUT",
+      key: ADMIN,
+      json: { subject: "Swapped subject", source: "<p>Swapped</p>" },
+    })
+    expect(swapped.status).toBe(200)
+    await publish()
+    const sent = await call(`/v1/approvals/${byTemplate}/approve`, { method: "POST", key: ADMIN })
+    expect(sent.status).toBe(200)
+    expect(
+      await env.DB.prepare("select subject, template_version as v from messages_out where recipient = ?")
+        .bind(to)
+        .all()
+        .then((r) => r.results),
+    ).toEqual([{ subject: "Agreed subject", v: 1 }])
+  })
+
+  it("refuses a held send whose stored details changed after it was read, and says why one can't go", async () => {
+    const { key } = await createAgent({ requireApproval: true })
+    const to = `${uid()}@example.net`
+    const store = (note: string) =>
+      env.DB.prepare(
+        "insert into contacts (id, email, fields, status, created_at) values (?, ?, ?, 'unsubscribed', 1) on conflict(email) do update set fields = excluded.fields",
+      )
+        .bind(`con_${uid()}`, to, JSON.stringify({ note }))
+        .run()
+    await store("First")
+    const held = await call("/v1/send", {
+      method: "POST",
+      key,
+      json: { to, from: "hello@mailyard.test", subject: "Hi", body: "<p>{{note}}</p>" },
+    })
+    const { id } = (await json<{ data: { approval: { id: string } } }>(held)).data.approval
+    type Asked = { asked: { preview: { html: string } | null; fingerprint: string; problem: string | null } }
+    const read = async () => (await json<Asked>(await call(`/v1/approvals/${id}`, { key: ADMIN }))).asked
+    const approve = (fingerprint: string) =>
+      call(`/v1/approvals/${id}/approve`, { method: "POST", key: ADMIN, json: { fingerprint } })
+
+    const first = await read()
+    expect(first.preview?.html).toContain("<p>First</p>")
+    // Reading it doesn't touch the contact or send anything.
+    expect((await read()).fingerprint).toBe(first.fingerprint)
+    await store("Second")
+    const refused = await approve(first.fingerprint)
+    expect(refused.status).toBe(409)
+    expect(await json<Refusal>(refused)).toMatchObject({ reason: "changed" })
+    expect(await json<Approval>(await approve((await read()).fingerprint))).toMatchObject({
+      status: "approved",
+    })
+  })
+
   it("removing an agent revokes its key at once, rejects what it had waiting, and keeps the mailbox", async () => {
     const { agent, key } = await createAgent({ requireApproval: true })
     await send(key, "z@example.net", "Waiting")

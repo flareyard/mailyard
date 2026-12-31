@@ -6136,6 +6136,29 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                               },
                             ],
                           },
+                          "draftVersion": {
+                            "anyOf": [
+                              {
+                                "anyOf": [
+                                  {
+                                    "type": "number",
+                                  },
+                                  {
+                                    "enum": [
+                                      "Infinity",
+                                      "-Infinity",
+                                      "NaN",
+                                    ],
+                                    "type": "string",
+                                  },
+                                ],
+                              },
+                              {
+                                "type": "null",
+                              },
+                            ],
+                            "description": "For a held draft: its \`updatedAt\` when the send was asked for. The draft has been edited since if its own is different.",
+                          },
                           "from": {
                             "anyOf": [
                               {
@@ -6223,6 +6246,7 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                           "decidedBy",
                           "reason",
                           "result",
+                          "draftVersion",
                         ],
                         "type": "object",
                       },
@@ -6309,6 +6333,212 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "asked": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "attachments": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "contentType": {
+                                    "type": "string",
+                                  },
+                                  "filename": {
+                                    "type": "string",
+                                  },
+                                  "size": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                      },
+                                      {
+                                        "enum": [
+                                          "Infinity",
+                                          "-Infinity",
+                                          "NaN",
+                                        ],
+                                        "type": "string",
+                                      },
+                                    ],
+                                  },
+                                },
+                                "required": [
+                                  "filename",
+                                  "contentType",
+                                  "size",
+                                ],
+                                "type": "object",
+                              },
+                              "type": "array",
+                            },
+                            "body": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                },
+                                {
+                                  "type": "null",
+                                },
+                              ],
+                              "description": "The HTML it asked to send, if it wrote its own.",
+                            },
+                            "data": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                },
+                                {
+                                  "type": "null",
+                                },
+                              ],
+                              "description": "The values for its {{variables}}.",
+                            },
+                            "fingerprint": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                },
+                                {
+                                  "type": "null",
+                                },
+                              ],
+                              "description": "Covers every recipient's email as it would go out now; send it back to approve.",
+                            },
+                            "headers": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": {
+                                    "type": "string",
+                                  },
+                                  "type": "object",
+                                },
+                                {
+                                  "type": "null",
+                                },
+                              ],
+                              "description": "Extra headers it asked for.",
+                            },
+                            "preview": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "html": {
+                                      "type": "string",
+                                    },
+                                    "subject": {
+                                      "type": "string",
+                                    },
+                                    "text": {
+                                      "type": "string",
+                                    },
+                                    "to": {
+                                      "type": "string",
+                                    },
+                                  },
+                                  "required": [
+                                    "to",
+                                    "subject",
+                                    "html",
+                                    "text",
+                                  ],
+                                  "type": "object",
+                                },
+                                {
+                                  "type": "null",
+                                },
+                              ],
+                              "description": "While it waits: the first recipient's email as it would go out now. The others get the same with their own details.",
+                            },
+                            "problem": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                },
+                                {
+                                  "type": "null",
+                                },
+                              ],
+                              "description": "Why it can't be sent as it stands, such as an archived template.",
+                            },
+                            "replyTo": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                },
+                                {
+                                  "type": "null",
+                                },
+                              ],
+                            },
+                            "template": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                    },
+                                    "name": {
+                                      "type": "string",
+                                    },
+                                    "version": {
+                                      "anyOf": [
+                                        {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                            },
+                                            {
+                                              "enum": [
+                                                "Infinity",
+                                                "-Infinity",
+                                                "NaN",
+                                              ],
+                                              "type": "string",
+                                            },
+                                          ],
+                                        },
+                                        {
+                                          "type": "null",
+                                        },
+                                      ],
+                                    },
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "version",
+                                  ],
+                                  "type": "object",
+                                },
+                                {
+                                  "type": "null",
+                                },
+                              ],
+                            },
+                          },
+                          "required": [
+                            "preview",
+                            "fingerprint",
+                            "problem",
+                            "headers",
+                            "body",
+                            "template",
+                            "data",
+                            "replyTo",
+                            "attachments",
+                          ],
+                          "type": "object",
+                        },
+                        {
+                          "type": "null",
+                        },
+                      ],
+                      "description": "What a transactional send contains; null for a draft, which is read from its mailbox.",
+                    },
                     "createdAt": {
                       "anyOf": [
                         {
@@ -6365,6 +6595,29 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                           "type": "null",
                         },
                       ],
+                    },
+                    "draftVersion": {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                            },
+                            {
+                              "enum": [
+                                "Infinity",
+                                "-Infinity",
+                                "NaN",
+                              ],
+                              "type": "string",
+                            },
+                          ],
+                        },
+                        {
+                          "type": "null",
+                        },
+                      ],
+                      "description": "For a held draft: its \`updatedAt\` when the send was asked for. The draft has been edited since if its own is different.",
                     },
                     "from": {
                       "anyOf": [
@@ -6453,6 +6706,8 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                     "decidedBy",
                     "reason",
                     "result",
+                    "draftVersion",
+                    "asked",
                   ],
                   "type": "object",
                 },
@@ -6540,9 +6795,29 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
               "schema": {
                 "anyOf": [
                   {
-                    "not": {
-                      "type": "null",
+                    "additionalProperties": false,
+                    "properties": {
+                      "draftVersion": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                          },
+                          {
+                            "enum": [
+                              "Infinity",
+                              "-Infinity",
+                              "NaN",
+                            ],
+                            "type": "string",
+                          },
+                        ],
+                      },
+                      "fingerprint": {
+                        "description": "A transactional send's \`asked.fingerprint\` as you read it.",
+                        "type": "string",
+                      },
                     },
+                    "type": "object",
                   },
                   {
                     "type": "null",
@@ -6616,6 +6891,29 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                           "type": "null",
                         },
                       ],
+                    },
+                    "draftVersion": {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                            },
+                            {
+                              "enum": [
+                                "Infinity",
+                                "-Infinity",
+                                "NaN",
+                              ],
+                              "type": "string",
+                            },
+                          ],
+                        },
+                        {
+                          "type": "null",
+                        },
+                      ],
+                      "description": "For a held draft: its \`updatedAt\` when the send was asked for. The draft has been edited since if its own is different.",
                     },
                     "from": {
                       "anyOf": [
@@ -6704,6 +7002,7 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                     "decidedBy",
                     "reason",
                     "result",
+                    "draftVersion",
                   ],
                   "type": "object",
                 },
@@ -6883,6 +7182,29 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                         },
                       ],
                     },
+                    "draftVersion": {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "type": "number",
+                            },
+                            {
+                              "enum": [
+                                "Infinity",
+                                "-Infinity",
+                                "NaN",
+                              ],
+                              "type": "string",
+                            },
+                          ],
+                        },
+                        {
+                          "type": "null",
+                        },
+                      ],
+                      "description": "For a held draft: its \`updatedAt\` when the send was asked for. The draft has been edited since if its own is different.",
+                    },
                     "from": {
                       "anyOf": [
                         {
@@ -6970,6 +7292,7 @@ exports[`GET /openapi.json > matches the committed contract, so any API change s
                     "decidedBy",
                     "reason",
                     "result",
+                    "draftVersion",
                   ],
                   "type": "object",
                 },

@@ -25,7 +25,7 @@ import {
 import { track } from "../domain/events.ts"
 import { claim, complete, release } from "../domain/idempotency.ts"
 import { sentHeaders } from "../domain/messageRaw.ts"
-import { bodyIsReadable, decodeRendered, sendTransactional } from "../domain/outbox.ts"
+import { bodyIsReadable, decodeRendered, pinTemplate, sendTransactional } from "../domain/outbox.ts"
 import { allowedRoles, can, type Permission } from "../domain/permissions.ts"
 import { resolveSession, SESSION_COOKIE } from "../domain/sessions.ts"
 import type { SecretBox, WebhookQueue } from "../domain/webhooks.ts"
@@ -360,11 +360,12 @@ export const ActionsHandlers = HttpApiBuilder.group(
               what: "this email",
             })
             if (decision === "hold") {
+              const asked = yield* pinTemplate(outgoing)
               const approval = yield* holdSend(caller, {
                 kind: "transactional",
-                request: JSON.parse(JSON.stringify(outgoing)) as Record<string, unknown>,
+                request: JSON.parse(JSON.stringify(asked)) as Record<string, unknown>,
                 recipients,
-                subject: payload.subject ?? `Template ${payload.template ?? ""}`.trim(),
+                subject: asked.subject ?? "",
                 from: from?.email ?? null,
               })
               return {
