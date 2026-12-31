@@ -25,6 +25,7 @@ import { bodyTextOf } from "../mail/compose.ts"
 import { fileUrl, signFileToken } from "../mail/files.ts"
 import { callMailbox } from "../mail/rpc.ts"
 import { sendDraft } from "../mail/send.ts"
+import { standingOf, stillReads } from "../mail/standing.ts"
 import { Rule } from "../segments/rules.ts"
 import { Database } from "../services/Database.ts"
 import { CONVERTIBLE, DocumentText } from "../services/DocumentText.ts"
@@ -698,9 +699,13 @@ const WAIT_TOOLS: ReadonlyArray<Tool> = [
     run: (input: { mailboxId: string; since?: number; timeoutSeconds?: number }, caller) =>
       Effect.gen(function* () {
         yield* requireMailbox(caller, input.mailboxId, "read")
-        return yield* callMailbox(input.mailboxId, (s) =>
+        const answer = yield* callMailbox(input.mailboxId, (s) =>
           s.waitForMail(input.since ?? null, (input.timeoutSeconds ?? 25) * 1000),
         )
+        // The wait can outlast the access it was given.
+        if (!(yield* stillReads(standingOf(caller), input.mailboxId)))
+          return yield* new ToolRefused({ message: "Your access to this mailbox has ended." })
+        return answer
       }),
   },
 ]

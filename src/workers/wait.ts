@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect"
 import type { Env } from "../Bindings.ts"
 import { requireMailbox } from "../mail/access.ts"
+import { standingOf, stillReads } from "../mail/standing.ts"
 import { authorize, problem } from "./auth.ts"
 import { runtimeFor } from "./inbound.ts"
 
@@ -47,6 +48,12 @@ export const handleWait = async (request: Request, env: Env, mailboxId: string) 
       status: 204,
       headers: { "x-mailyard-cursor": String(answer.cursor), "cache-control": "no-store" },
     })
+  // The wait can outlast the access it was given.
+  const still = await runtimeFor(env).runPromise(
+    Effect.result(stillReads(standingOf(auth.caller), mailboxId)),
+  )
+  if (still._tag === "Failure") return problem(500, "Could not check access.")
+  if (!still.success) return problem(403, "Your access to this mailbox has ended.")
   return Response.json(
     { cursor: answer.cursor, messages: answer.messages, reset: answer.reset },
     { headers: { "x-mailyard-cursor": String(answer.cursor), "cache-control": "no-store" } },

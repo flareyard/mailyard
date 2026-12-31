@@ -1,7 +1,9 @@
-import { evictDurableObject } from "cloudflare:test"
+import { evictDurableObject, runInDurableObject } from "cloudflare:test"
 import { env, exports } from "cloudflare:workers"
 import { beforeAll, describe, expect, it } from "vitest"
+import { stillReads } from "../../src/mail/standing.ts"
 import { MAILBOX_MIGRATIONS } from "../../src/mailbox/schema.ts"
+import { runtimeFor } from "../../src/workers/inbound.ts"
 import { LIVE_PROTOCOL } from "../../src/workers/live.ts"
 import { ADMIN, createKey } from "../helpers.ts"
 import { delivery } from "./deliveries.ts"
@@ -167,5 +169,95 @@ describe("GET /v1/mailboxes/{id}/live", () => {
     expect(client.response.headers.get("sec-websocket-protocol")).toBe(LIVE_PROTOCOL)
     expect(await client.next()).toMatchObject({ type: "hello" })
     client.socket.close(1000, "done")
+  })
+})
+
+describe("when access to a mailbox ends", () => {
+  /** A key given this mailbox, connected, with its last access check long ago. */
+  const reading = async () => {
+    const box = await mailbox()
+    const { key, apiKey } = await createKey("secret", ["read"])
+    await env.DB.prepare("insert into mailbox_members (mailbox_id, api_key_id, role) values (?, ?, 'viewer')")
+      .bind(box.id, apiKey.id)
+      .run()
+    const client = await connect(box.id, { authorization: `Bearer ${key}` })
+    expect(await client.next()).toMatchObject({ type: "hello" })
+    const closed = new Promise<number>((resolve) =>
+      client.socket.addEventListener("close", (event) => resolve(event.code)),
+    )
+    const age = () =>
+      runInDurableObject(box.stub, (_, state) => {
+        for (const ws of state.getWebSockets())
+          ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), checkedAt: 0 })
+      })
+    return { ...box, client, closed, age, keyId: apiKey.id }
+  }
+
+  it.each([
+    ["the key is revoked", "update api_keys set revoked_at = 1 where id = ?"],
+    ["the key leaves the mailbox", "delete from mailbox_members where api_key_id = ?"],
+  ])("closes the socket and sends nothing more once %s", async (_, statement) => {
+    const { stub, client, closed, age, keyId } = await reading()
+    await env.DB.prepare(statement).bind(keyId).run()
+    await age()
+    await stub.deliver(delivery({ id: "inb_private", subject: "Not for them" }))
+    expect(await client.quiet()).toBe(true)
+    expect(await closed).toBe(1008)
+  })
+
+  it("asks before answering a client's own request too", async () => {
+    const { client, closed, age, keyId } = await reading()
+    await env.DB.prepare("update api_keys set revoked_at = 1 where id = ?").bind(keyId).run()
+    await age()
+    client.socket.send(JSON.stringify({ type: "resume", since: 0 }))
+    expect(await client.quiet()).toBe(true)
+    expect(await closed).toBe(1008)
+  })
+
+  it("ends with the session it was opened in, and with the person's place in the workspace", async () => {
+    const box = await mailbox()
+    const memberId = `mem_${crypto.randomUUID()}`
+    await env.DB.prepare(
+      "insert into members (id, email, name, role, created_at) values (?, ?, 'Ada', 'viewer', 1)",
+    )
+      .bind(memberId, `${memberId}@example.org`)
+      .run()
+    const session = `ses_${crypto.randomUUID()}`
+    const later = Date.now() + 86_400_000
+    await env.DB.prepare(
+      "insert into sessions (id, token_hash, key_id, via, member_id, created_at, last_seen_at, expires_at, absolute_expires_at) values (?, ?, ?, 'session-member', ?, 1, 1, ?, ?)",
+    )
+      .bind(session, session, memberId, memberId, later, later)
+      .run()
+    const reads = () =>
+      runtimeFor(env).runPromise(stillReads({ keyId: memberId, member: true, sessionId: session }, box.id))
+    expect(await reads()).toBe(true)
+    await env.DB.prepare("update members set removed_at = 1 where id = ?").bind(memberId).run()
+    expect(await reads()).toBe(false)
+    await env.DB.prepare("update members set removed_at = null where id = ?").bind(memberId).run()
+    expect(await reads()).toBe(true)
+    await env.DB.prepare("update sessions set ended_at = 1 where id = ?").bind(session).run()
+    expect(await reads()).toBe(false)
+  })
+
+  it("keeps sending, in order, to a client whose access still stands", async () => {
+    const { stub, client, age } = await reading()
+    await age()
+    const subjects = ["One", "Two", "Three"]
+    await Promise.all(subjects.map((subject, i) => stub.deliver(delivery({ id: `inb_order${i}`, subject }))))
+    const seqs: Array<number> = []
+    for (const _ of subjects) seqs.push(((await client.next()) as { seq: number }).seq)
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
+    expect(await client.quiet()).toBe(true)
+    client.socket.close(1000, "done")
+  })
+
+  it("closes quietly when a client vanishes without a close code", async () => {
+    const { stub } = await reading()
+    await runInDurableObject(stub, async (mailboxObject, state) => {
+      const [ws] = state.getWebSockets()
+      if (!ws) throw new Error("no socket")
+      await expect(mailboxObject.webSocketClose(ws, 1006, "")).resolves.toBeUndefined()
+    })
   })
 })

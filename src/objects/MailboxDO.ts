@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers"
+import * as Effect from "effect/Effect"
 import type { Env } from "../Bindings.ts"
+import { type Standing, stillReads } from "../mail/standing.ts"
 import { MailboxStore } from "../mailbox/store.ts"
 import type {
   DraftInput,
@@ -12,12 +14,26 @@ import type {
   ThreadFilter,
 } from "../mailbox/types.ts"
 import type { Rule } from "../rules/engine.ts"
+import { runtimeFor } from "../workers/inbound.ts"
 
 export type { InboundDelivery } from "../mailbox/types.ts"
 export { BODY_TEXT_LIMIT } from "../mailbox/types.ts"
 
 /** WebSockets accepted on `/live` carry this tag. */
 const LIVE = "live"
+
+/**
+ * How long a client's access is taken as read. Past it, the next thing to send asks first, so nothing
+ * reaches someone more than this long after they sign out, lose their key or leave the mailbox. An
+ * idle socket is sent nothing, so it costs nothing.
+ */
+const STANDING_MS = 15_000
+
+/** What each live socket carries through hibernation. */
+interface LiveClient {
+  readonly who: (Standing & { readonly mailboxId: string }) | null
+  readonly checkedAt: number
+}
 
 /** How long a due draft waits before another try when the send queue refused it. */
 const REQUEUE_MS = 30_000
@@ -53,6 +69,9 @@ export class MailboxDO extends DurableObject<Env> {
     readonly resolve: (answer: MailWait) => void
   }>()
 
+  /** Sends waiting on an access check, kept in order; null when there are none. */
+  private sending: Promise<void> | null = null
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.store = new MailboxStore(ctx.storage.sql, (fn) => ctx.storage.transactionSync(fn))
@@ -74,7 +93,11 @@ export class MailboxDO extends DurableObject<Env> {
     const pair = new WebSocketPair()
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket]
     this.ctx.acceptWebSocket(server, [LIVE])
-    server.serializeAttachment({ connectedAt: Date.now() })
+    const standing = request.headers.get("x-mailyard-standing")
+    server.serializeAttachment({
+      who: standing ? (JSON.parse(standing) as LiveClient["who"]) : null,
+      checkedAt: Date.now(),
+    } satisfies LiveClient)
     server.send(
       JSON.stringify({
         type: "hello",
@@ -103,11 +126,14 @@ export class MailboxDO extends DurableObject<Env> {
       request = null
     }
     if (request?.type === "counts") {
-      ws.send(JSON.stringify({ type: "counts", counts: this.store.folderCounts() }))
+      await this.toClients([ws], (client) =>
+        client.send(JSON.stringify({ type: "counts", counts: this.store.folderCounts() })),
+      )
       return
     }
     if (request?.type === "resume") {
-      this.replay(ws, Number((request as { since?: unknown }).since))
+      const since = Number((request as { since?: unknown }).since)
+      await this.toClients([ws], (client) => this.replay(client, since))
       return
     }
     ws.send(
@@ -119,7 +145,66 @@ export class MailboxDO extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string) {
-    ws.close(code, reason)
+    // 1005, 1006 and 1015 say how a socket ended; they can't be sent, and trying throws.
+    const sendable = code === 1000 || (code >= 1001 && code <= 1014 && code !== 1005 && code !== 1006)
+    ws.close(sendable || code >= 3000 ? code : 1000, reason)
+  }
+
+  /**
+   * Runs `send` for each client that may still read this mailbox. Those checked lately get it at once.
+   * Otherwise it waits for the check, and everything after it waits behind it, so frames stay in order.
+   */
+  private async toClients(sockets: ReadonlyArray<WebSocket>, send: (ws: WebSocket) => void) {
+    const deliver = (ws: WebSocket) => {
+      try {
+        send(ws)
+      } catch {
+        // A socket closing as we send is fine: the close handler tidies up.
+      }
+    }
+    const stale = (ws: WebSocket) => {
+      const client = ws.deserializeAttachment() as LiveClient | null
+      return !client?.who || Date.now() - client.checkedAt >= STANDING_MS
+    }
+    if (this.sending === null && !sockets.some(stale)) {
+      for (const ws of sockets) deliver(ws)
+      return
+    }
+    const turn = (this.sending ?? Promise.resolve()).then(async () => {
+      const allowed = await Promise.all(sockets.map(async (ws) => !stale(ws) || (await this.recheck(ws))))
+      sockets.forEach((ws, i) => {
+        if (allowed[i]) deliver(ws)
+      })
+    })
+    this.sending = turn
+    await turn
+    if (this.sending === turn) this.sending = null
+  }
+
+  /** Asks whether a client may still read this mailbox, and closes its socket when not. */
+  private async recheck(ws: WebSocket): Promise<boolean> {
+    const client = ws.deserializeAttachment() as LiveClient | null
+    const who = client?.who
+    const answer = who
+      ? await runtimeFor(this.env)
+          .runPromise(Effect.result(stillReads(who, who.mailboxId)))
+          .then(
+            (r) => (r._tag === "Success" ? r.success : null),
+            () => null,
+          )
+      : false
+    if (answer === true) {
+      ws.serializeAttachment({ who: who ?? null, checkedAt: Date.now() } satisfies LiveClient)
+      return true
+    }
+    try {
+      // 1008: access ended, don't come back. 1013: nobody could say; the client reconnects and catches up.
+      if (answer === false) ws.close(1008, "Your access to this mailbox has ended.")
+      else ws.close(1013, "Could not check access. Try again.")
+    } catch {
+      // Already closed.
+    }
+    return false
   }
 
   /** How many clients are connected through the hibernation API. */
@@ -199,15 +284,12 @@ export class MailboxDO extends DurableObject<Env> {
         }
       }
     }
-    for (const { frame } of logged) {
-      for (const ws of sockets) {
-        try {
-          ws.send(frame)
-        } catch {
-          // A socket closing as we send is fine: the close handler tidies up.
-        }
-      }
-    }
+    if (sockets.length === 0) return
+    this.ctx.waitUntil(
+      this.toClients(sockets, (ws) => {
+        for (const { frame } of logged) ws.send(frame)
+      }),
+    )
   }
 
   // ---------------------------------------------------------------------------------------------
