@@ -141,6 +141,21 @@ export const putAlertSettings = Effect.fn("alertSettings.put")(function* (value:
   return yield* describeAlertSettings()
 })
 
+/**
+ * Who hears that Mailyard can't save: every email channel that takes the alert, else the default
+ * address, else the owner. Unlike other alerts it always reaches someone if an address is known, even
+ * when the channels are webhooks only, because nothing can be queued for a webhook then.
+ */
+export const storageAlertEmails = Effect.fn("alertSettings.storageEmails")(function* () {
+  const value = yield* getAlertSettings()
+  const chosen = value.channels
+    .filter((c) => c.kind === "email" && takes(c, { kind: "storage_failed", severity: "critical" }))
+    .map((c) => c.target)
+  if (chosen.length > 0) return [...new Set(chosen)]
+  const fallback = value.defaultEmail ?? (yield* ownerEmail())
+  return fallback ? [fallback] : []
+})
+
 const takes = (c: AlertChannel, alert: { kind: string; severity: Severity }) =>
   rank(alert.severity) >= rank(c.minSeverity) &&
   (!c.kinds || c.kinds.length === 0 || c.kinds.some((k) => k === alert.kind))

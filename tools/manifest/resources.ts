@@ -64,8 +64,10 @@ export const resourceProblems = (m: Manifest, config: WranglerConfig): ReadonlyA
         : `A binding in wrangler.jsonc needs scope ${scope}; add it to scopes.required.`,
     )
   }
+  // A queue that is itself a dead-letter queue is the end of the line, so it needs none.
+  const deadLetters = new Set((config.queues?.consumers ?? []).map((c) => c.dead_letter_queue))
   for (const consumer of config.queues?.consumers ?? []) {
-    if (!consumer.dead_letter_queue)
+    if (!consumer.dead_letter_queue && !deadLetters.has(consumer.queue))
       problems.push(`Queue consumer ${consumer.queue} has no dead_letter_queue.`)
   }
   if (config.account_id)

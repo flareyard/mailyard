@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { CONSUMED_QUEUES } from "../src/workers/queue.ts"
+import { CONSUMED_QUEUES, PARKED_QUEUES } from "../src/workers/queue.ts"
 import config from "../wrangler.jsonc?raw"
 
 /** JSONC to JSON: drop // comments that are not inside strings. */
@@ -20,13 +20,15 @@ describe("wrangler.jsonc queues", () => {
       expect(consumers.get(queue), `no consumer for ${queue}`).toBeDefined()
       expect(consumers.get(queue)?.dead_letter_queue).toBe(`${queue}-dlq`)
     }
-    expect([...consumers.keys()].sort()).toEqual([...CONSUMED_QUEUES].sort())
+    expect([...consumers.keys()].sort()).toEqual([...CONSUMED_QUEUES, ...Object.keys(PARKED_QUEUES)].sort())
   })
 
   it("produces to every queue the Worker sends to itself, and the mail-events lane", () => {
     expect(wrangler.queues.producers.map((p) => p.queue).sort()).toEqual(
       [
         "mailyard-automation-triggers",
+        // Only to put back events it had set aside.
+        "mailyard-email-events",
         "mailyard-inbound",
         // Produced for Hermes to consume (HAL-3306); Mailyard has no consumer of its own.
         "mailyard-mail-events",

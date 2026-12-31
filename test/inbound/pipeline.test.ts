@@ -328,25 +328,21 @@ describe("never losing mail", () => {
     expect(await box(sam).message(id)).toMatchObject({ subject: "Retry me" })
   })
 
-  it("a parse failure keeps the raw copy and stays reprocessable", async () => {
+  it("a parse failure keeps the raw copy, is held rather than retried, and stays reprocessable", async () => {
     const d = await domain()
     await d.mailbox("sam")
     const raw = deepMessage(80)
     const { bindings, sent } = brokenMailboxes()
     const { outcome } = await deliver(raw, `sam@${d.name}`, bindings)
-    expect(outcome).toMatchObject({ outcome: "queued" })
+    expect(outcome).toMatchObject({ outcome: "held" })
     const id = idOf(outcome)
     expect((await ledgerRow(id))?.error).toMatch(/^ParseFailed: /)
-    expect(sent).toHaveLength(1)
+    expect(sent).toHaveLength(0)
     expect((await env.STORE.get(rawKeyOf(await sha(raw))))?.size).toBe(raw.byteLength)
-
-    // The consumer retries it (and would, up to max_retries, before the dead-letter queue).
-    const result = await runInboundQueue(sent)
-    expect(result.retryMessages).toHaveLength(1)
 
     const response = await call(`/v1/inbound/${id}/reprocess`, { method: "POST", key: ADMIN })
     expect(response.status).toBe(200)
-    expect(await json(response)).toMatchObject({ id, status: "failed", attempts: 3 })
+    expect(await json(response)).toMatchObject({ id, status: "held", attempts: 2 })
   })
 
   it("a job queued before its ledger row existed creates the row and files the message", async () => {

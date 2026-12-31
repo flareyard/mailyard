@@ -19,6 +19,8 @@ export const ALERT_KINDS = [
   "domain_activated",
   "automation_failed",
   "approval_pending",
+  "inbound_undelivered",
+  "storage_failed",
 ] as const
 export type AlertKind = (typeof ALERT_KINDS)[number]
 

@@ -1331,7 +1331,7 @@ export const inboundMessages = sqliteTable(
     fromAddress: text("from_address"),
     /**
      * `received`: stored, not yet filed. `filed`: in every target mailbox. `rejected`: bounced at the door.
-     * `held`: stored, but no mailbox takes it any more. `failed`: an attempt broke; a retry job is queued.
+     * `held`: stored, but it can't be filed by itself (unreadable, or no mailbox takes it any more). `failed`: an attempt broke; a retry job is queued.
      */
     /** `consumed`: handled by Mailyard itself (a mailto unsubscribe), not filed in a mailbox. */
     status: text("status", {

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm"
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core"
 import * as Cause from "effect/Cause"
 import * as Context from "effect/Context"
@@ -13,6 +13,7 @@ import { looksLikeReport, parseReport, unpack } from "../dmarc/parse.ts"
 import { domainForReportAddress, storeReport } from "../dmarc/reports.ts"
 import type { Caller } from "../domain/apiKeys.ts"
 import { CATEGORY_LABELS, categorize } from "../domain/assistant.ts"
+import { syncInboundAlert } from "../domain/inboundAlert.ts"
 import { publishMailEvent } from "../domain/mailEvents.ts"
 import { PROBE_LOCAL, recordProbeArrival } from "../domain/testSend.ts"
 import { oneClickUnsubscribe, tokenFromSubject, UNSUBSCRIBE_LOCAL } from "../domain/unsubscribe.ts"
@@ -114,6 +115,19 @@ const update = (id: string, set: SQLiteUpdateSetSource<typeof inboundMessages>) 
     const database = yield* Database
     yield* database.query("inbound.update", (db) =>
       db.update(inboundMessages).set(set).where(eq(inboundMessages.id, id)).run(),
+    )
+  })
+
+/** Records that an attempt didn't file a message, unless an overlapping attempt already did. */
+const notFiled = (id: string, status: "held" | "failed", error: string) =>
+  Effect.gen(function* () {
+    const database = yield* Database
+    yield* database.query("inbound.notFiled", (db) =>
+      db
+        .update(inboundMessages)
+        .set({ status, error: error.slice(0, 1000) })
+        .where(and(eq(inboundMessages.id, id), ne(inboundMessages.status, "filed")))
+        .run(),
     )
   })
 
@@ -333,6 +347,14 @@ const dmarcArrival = (row: InboundRow) =>
     return { outcome: "consumed", id: row.id } as const
   })
 
+/** Keeps a message no attempt can file until a person acts on it, and says so in the alerts. */
+const hold = (row: InboundRow, reason: string) =>
+  Effect.gen(function* () {
+    yield* notFiled(row.id, "held", reason)
+    yield* syncInboundAlert({ held: true })
+    return { outcome: "held", id: row.id, reason } as const
+  })
+
 const file = Effect.fn("inbound.file")(function* (row: InboundRow, atDoor: boolean) {
   yield* update(row.id, { attempts: sql`${inboundMessages.attempts} + 1` })
   if (!row.resolution) {
@@ -350,11 +372,9 @@ const file = Effect.fn("inbound.file")(function* (row: InboundRow, atDoor: boole
       if (failure._tag !== "Unroutable") return yield* failure
       const consumed = yield* mailtoUnsubscribe(row)
       if (consumed) return consumed
-      const status = atDoor ? "rejected" : "held"
-      yield* update(row.id, { status, error: failure.reason })
-      return atDoor
-        ? ({ outcome: "rejected", id: row.id, reason: failure.reason } as const)
-        : ({ outcome: "held", id: row.id, reason: failure.reason } as const)
+      if (!atDoor) return yield* hold(row, failure.reason)
+      yield* update(row.id, { status: "rejected", error: failure.reason })
+      return { outcome: "rejected", id: row.id, reason: failure.reason } as const
     }
     resolution = resolved.success
     yield* update(row.id, { resolution })
@@ -362,8 +382,12 @@ const file = Effect.fn("inbound.file")(function* (row: InboundRow, atDoor: boole
 
   const blobs = yield* BlobStore
   const raw = yield* blobs.get(row.rawKey)
-  if (Option.isNone(raw)) return yield* new RawMissing({ key: row.rawKey })
-  const parsed = yield* parseMessage(raw.value.body)
+  // Neither can come right by itself, so the message is held for a person instead of retried.
+  if (Option.isNone(raw))
+    return yield* hold(row, describeFailure(Cause.fail(new RawMissing({ key: row.rawKey }))))
+  const read = yield* Effect.result(parseMessage(raw.value.body))
+  if (read._tag === "Failure") return yield* hold(row, describeFailure(Cause.fail(read.failure)))
+  const parsed = read.success
 
   yield* storeParsedParts(row.sha256, parsed)
   yield* update(row.id, {
@@ -553,9 +577,7 @@ const effectsFor = (
 /** Runs `file` and, when it breaks, records why on the row before passing the failure on. */
 const fileRecording = (row: InboundRow, atDoor: boolean) =>
   file(row, atDoor).pipe(
-    Effect.tapCause((cause) =>
-      update(row.id, { status: "failed", error: describeFailure(cause).slice(0, 1000) }).pipe(Effect.ignore),
-    ),
+    Effect.tapCause((cause) => notFiled(row.id, "failed", describeFailure(cause)).pipe(Effect.ignore)),
   )
 
 /** Files a stored message, as the queue consumer and a manual reprocess run it. Failures propagate. */
@@ -589,10 +611,7 @@ export const receive = Effect.fn("inbound.receive")(function* (email: {
   const attempt = Effect.gen(function* () {
     const row = yield* record(job)
     if (row.status === "filed") return { outcome: "duplicate", id: row.id } as Outcome
-    // A repeat delivery of a message we already bounced gets the same answer.
-    if (row.status === "rejected") {
-      return { outcome: "rejected", id: row.id, reason: row.error ?? "Rejected" } as Outcome
-    }
+    // A message bounced before is looked at afresh: its mailbox may exist by now. If not, it bounces again.
     return (yield* fileRecording(row, true)) as Outcome
   })
   const result = yield* Effect.exit(attempt)
@@ -674,7 +693,7 @@ export const getInbound = Effect.fn("inbound.get")(function* (id: string, caller
 })
 
 export const listInbound = Effect.fn("inbound.list")(function* (filter: {
-  readonly status?: InboundRow["status"] | undefined
+  readonly status?: InboundRow["status"] | "undelivered" | undefined
   readonly cursor?: string | undefined
   readonly limit: number
   readonly caller: Caller
@@ -688,7 +707,11 @@ export const listInbound = Effect.fn("inbound.list")(function* (filter: {
       .where(
         and(
           readableInbound(filter.caller),
-          filter.status ? eq(inboundMessages.status, filter.status) : undefined,
+          filter.status === "undelivered"
+            ? inArray(inboundMessages.status, ["failed", "held"])
+            : filter.status
+              ? eq(inboundMessages.status, filter.status)
+              : undefined,
           cursorAt && cursorId
             ? or(
                 lt(inboundMessages.receivedAt, Number(cursorAt)),
@@ -720,6 +743,7 @@ export const reprocess = Effect.fn("inbound.reprocess")(function* (id: string) {
   const fresh = row.status === "rejected" || row.status === "held" ? { ...row, resolution: null } : row
   if (fresh.resolution === null && row.resolution !== null) yield* update(id, { resolution: null })
   yield* Effect.ignore(fileRecording(fresh, false))
+  yield* syncInboundAlert({})
   return summarize(yield* ledger(id))
 })
 

@@ -13,7 +13,7 @@ Mailyard (founder, 2026-10-17). It was Mailflare, then Flaremail was considered;
 - Initiative: Flareyard (I-22)
 - Team: Hallelx2
 - Project: Mailyard (P-HAL-120). Milestones M0 spikes → M7 catalog. Label `flareyard:apps`.
-- Repo: `flareyard/mailyard` (private until launch). Domain import is a platform feature: Flareyard Platform (P-HAL-116), HAL-3124.
+- Repo: `flareyard/mailyard` (public). Domain import is a platform feature: Flareyard Platform (P-HAL-116), HAL-3124.
 
 ## Skills
 
@@ -38,7 +38,8 @@ Before extending Mailyard at one of these points, read the skill's `SKILL.md` an
 - TypeScript on Workers, bun, exact pins. `bun run check` must pass before any PR; `bun run build` is the real build.
 - Effect 4 in the core (sending, pipelines, queues, services); plain TypeScript at the edges people customise. Before writing Effect code, read the `AGENTS.md` and `ai-docs/` inside the installed `effect` package: v4 renamed much of v3.
 - Import Effect by module, never from the barrel: `import * as Effect from "effect/Effect"`, not `import { Effect } from "effect"`. The barrel pulls in all of Effect: 877 KiB against 357 KiB for the same handler (HAL-3116). The Worker is built with `minify` and uploads source maps.
-- Inbound mail (`src/inbound`, `src/workers/inbound.ts`): the raw `.eml` goes to R2 before anything else, so after that nothing is dropped. Every later step (ledger row, resolution, attachments, MailboxDO delivery) is idempotent and retried from the `mailyard-inbound` queue or `POST /v1/inbound/{id}/reprocess`. A bounce can only happen inside `email()`; later attempts mark a message `held` instead.
+- Inbound mail (`src/inbound`, `src/workers/inbound.ts`): the raw `.eml` goes to R2 before anything else, so after that nothing is dropped. Every later step (ledger row, resolution, attachments, MailboxDO delivery) is idempotent and retried from the `mailyard-inbound` queue (about 14 hours, slower each time) or `POST /v1/inbound/{id}/reprocess`. Jobs that run out of retries go from the dead-letter queue to R2 (`src/workers/parked.ts`), and the hourly cron queues them again. A bounce can only happen inside `email()`; later attempts mark a message `held` instead, as does one that can't be read, and `inbound_undelivered` alerts.
+- D1 can refuse writes while it answers reads (a full account does). `Database.writeProbe` checks saving, `/healthz` and `/v1/health` report it, and `src/domain/storageWatch.ts` tells the owner by email without touching D1. Nothing that reports a D1 failure may need D1 to do it.
 - One Worker exports `fetch`, `queue` and `email` (2026-10-17). The plan's separate inbound Worker isn't needed for isolation, because each invocation already has its own CPU budget and exceptions. One Worker also keeps a single binding set for the OAuth deploy. `src/workers/inbound.ts` is self-contained if it's ever split out.
 - Mailboxes (`src/mailbox`, `src/objects/MailboxDO.ts`): one Durable Object per mailbox, a single writer over its own SQLite. `MailboxStore` is synchronous and transactional; the DO shell broadcasts the events it returns over hibernating WebSockets and keeps the alarm in step with the `schedule` table.
   - The schema is versioned in `src/mailbox/schema.ts`. Append a migration; never edit a shipped one.

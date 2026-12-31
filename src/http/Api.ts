@@ -40,7 +40,8 @@ export class Unhealthy extends Schema.TaggedError<Unhealthy>()(
         description: "The request's id, also in the x-request-id header: quote it when asking for help.",
       }),
     ),
-    database: Schema.Literal("unreachable"),
+    /** `read-only`: it answers reads and refuses writes, as D1 does when the account's storage is full. */
+    database: Schema.Literals(["unreachable", "read-only"]),
   },
   { httpApiStatus: 503 },
 ) {}
@@ -1354,7 +1355,8 @@ export class InboundApi extends HttpApiGroup.make("inbound")
   .add(
     HttpApiEndpoint.get("list", "/v1/inbound", {
       query: {
-        status: Schema.optionalKey(InboundStatus),
+        /** One status, or `undelivered` for mail that is stored but in no mailbox (`failed` and `held`). */
+        status: Schema.optionalKey(Schema.Union([InboundStatus, Schema.Literal("undelivered")])),
         cursor: Schema.optionalKey(Schema.String),
         limit: Schema.optionalKey(
           Schema.NumberFromString.check(Schema.isBetween({ minimum: 1, maximum: 200 })),
@@ -3779,7 +3781,7 @@ export class SendingApi extends HttpApiGroup.make("sending")
 
 export const AlertKindSchema = Schema.Literals(ALERT_KINDS).annotate({
   description:
-    "What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed. Notices clear after a while: export_ready (a day), domain_activated and import_failed (a week).",
+    "What the alert is about. Conditions clear themselves when they stop holding: delivery_events_missing, campaign_paused (on resume), dns_drift, reputation_warning, reputation_at_risk, bounce_spike, complaint_spike, quota_80, quota_100, webhook_dead_letter, automation_failed, inbound_undelivered (mail that is stored but in no mailbox). Notices clear after a while: export_ready (a day), domain_activated, import_failed and storage_failed (a week).",
 })
 
 export const AlertSchema = Schema.Struct({

@@ -20,6 +20,7 @@ const GROUPS: { label: string; items: Item[] }[] = [
       { to: "/settings/mailboxes", label: "Mailboxes and addresses", icon: "mailbox", od: "mailboxes" },
       { to: "/settings/rules", label: "Rules", icon: "filter", od: "rules" },
       { to: "/settings/gmail-mode", label: "Gmail mode", icon: "gmail", od: "gmail" },
+      { to: "/settings/inbound", label: "Undelivered mail", icon: "inbound", od: "inbound" },
     ],
   },
   {

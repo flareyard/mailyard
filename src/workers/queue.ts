@@ -12,6 +12,7 @@ import type { appLayer } from "../layers.ts"
 import { dispatchDraft, MailboxSendJob } from "../mail/send.ts"
 import { SendJob } from "../services/SendQueue.ts"
 import { runtimeFor } from "./inbound.ts"
+import { park } from "./parked.ts"
 
 type AppServices = Layer.Success<ReturnType<typeof appLayer>>
 
@@ -33,11 +34,25 @@ export const CONSUMED_QUEUES = [
   AUTOMATION_QUEUE,
 ] as const
 
+/**
+ * The dead-letter queues this Worker reads. A dead-letter queue drops its messages after four days, and
+ * these two hold what exists nowhere else: who a stored message was for, and how a sent one fared.
+ * Their messages are set aside in R2 (src/workers/parked.ts) and queued again by the hourly cron.
+ */
+export const PARKED_QUEUES = {
+  [`${INBOUND_QUEUE}-dlq`]: INBOUND_QUEUE,
+  [`${EMAIL_EVENTS_QUEUE}-dlq`]: EMAIL_EVENTS_QUEUE,
+} as const
+
+/** 1 minute, doubling to 6 hours: ten tries take about 14 hours, so an outage isn't over in ten minutes. */
+export const slowRetry = (attempts: number) => Math.min(60 * 2 ** Math.max(attempts - 1, 0), 6 * 3600)
+
 const handle = <T, A>(
   message: Message<unknown>,
   decoded: Option.Option<T>,
   label: string,
   run: (body: T) => Effect.Effect<A, unknown, AppServices>,
+  delay: (attempts: number) => number = () => 60,
 ) =>
   Effect.gen(function* () {
     if (Option.isNone(decoded)) {
@@ -50,18 +65,22 @@ const handle = <T, A>(
       return message.ack()
     }
     yield* Effect.logError(`${label}: failed, will retry`, exit.cause)
-    return message.retry({ delaySeconds: 60 })
+    return message.retry({ delaySeconds: delay(message.attempts) })
   })
 
 /**
  * One consumer for every queue. A message is acked when handled (or when it can never be handled:
- * malformed), and retried after a minute when something unexpected broke.
+ * malformed), and retried when something unexpected broke: after a minute, or more and more slowly for
+ * inbound mail and delivery events.
  */
 export const handleQueue = async (batch: MessageBatch<unknown>, env: Env) => {
   const runtime = runtimeFor(env)
   const program = Effect.forEach(
     batch.messages,
     (message) => {
+      // First: a dead-letter queue's name also starts with its own queue's.
+      const parkedFrom = (PARKED_QUEUES as Record<string, string | undefined>)[batch.queue]
+      if (parkedFrom) return park(parkedFrom, message)
       if (batch.queue === SEND_QUEUE || batch.queue.startsWith(`${SEND_QUEUE}-`)) {
         return handle(message, Schema.decodeUnknownOption(SendJob)(message.body), "send queue", (job) =>
           retryDeferred(job.messageId),
@@ -73,6 +92,7 @@ export const handleQueue = async (batch: MessageBatch<unknown>, env: Env) => {
           Schema.decodeUnknownOption(EmailSendingEvent)(message.body),
           "email events",
           (event) => applyEvent(event),
+          slowRetry,
         )
       }
       if (batch.queue === WEBHOOK_QUEUE || batch.queue.startsWith(`${WEBHOOK_QUEUE}-`)) {
@@ -81,8 +101,12 @@ export const handleQueue = async (batch: MessageBatch<unknown>, env: Env) => {
         )
       }
       if (batch.queue === INBOUND_QUEUE || batch.queue.startsWith(`${INBOUND_QUEUE}-`)) {
-        return handle(message, Schema.decodeUnknownOption(InboundJob)(message.body), "inbound", (job) =>
-          ingest(job).pipe(Effect.map((o) => `${o.outcome} ${o.id}`)),
+        return handle(
+          message,
+          Schema.decodeUnknownOption(InboundJob)(message.body),
+          "inbound",
+          (job) => ingest(job).pipe(Effect.map((o) => `${o.outcome} ${o.id}`)),
+          slowRetry,
         )
       }
       if (batch.queue === MAILBOX_SEND_QUEUE || batch.queue.startsWith(`${MAILBOX_SEND_QUEUE}-`)) {

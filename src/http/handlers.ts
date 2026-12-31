@@ -269,12 +269,21 @@ export const SystemHandlers = HttpApiBuilder.group(
     return handlers.handleAll({
       health: () =>
         database.ping.pipe(
-          Effect.as({ status: "ok", app: "mailyard", version: pkg.version, database: "ok" } as const),
           Effect.catchTag("DatabaseError", (e) =>
             Effect.logError("health check: database unreachable", e.cause).pipe(
               Effect.andThen(Effect.fail(new Unhealthy({ database: "unreachable" }))),
             ),
           ),
+          Effect.andThen(
+            database.writable.pipe(
+              Effect.catchTag("DatabaseError", (e) =>
+                Effect.logError("health check: database refuses writes", e.cause).pipe(
+                  Effect.andThen(Effect.fail(new Unhealthy({ database: "read-only" }))),
+                ),
+              ),
+            ),
+          ),
+          Effect.as({ status: "ok", app: "mailyard", version: pkg.version, database: "ok" } as const),
         ),
     })
   }),

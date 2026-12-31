@@ -83,8 +83,8 @@ describe("problems and refusals", () => {
     expect(fieldTarget(undefined)).toBeNull()
   })
   it("labels kinds", () => {
-    expect(ALERT_KINDS).toHaveLength(15)
+    expect(ALERT_KINDS).toHaveLength(17)
     expect(kindsLabel([])).toBe("Every kind")
-    expect(kindsLabel(["quota_80", "dns_drift"])).toBe("2 of 15")
+    expect(kindsLabel(["quota_80", "dns_drift"])).toBe("2 of 17")
   })
 })

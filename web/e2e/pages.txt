@@ -225,6 +225,11 @@ settings/data?export=exp_running
 settings/data?export=exp_ready
 settings/data?export=exp_gaps
 settings/data?export=exp_failed
+settings/inbound
+settings/inbound?view=rejected
+settings/inbound?view=all
+settings/inbound?fx=empty
+settings/inbound?fx=error
 settings/audit
 settings/audit?action=settings.
 settings/audit?fx=empty

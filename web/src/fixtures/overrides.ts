@@ -19,6 +19,7 @@ import { DOMAINS_OVERRIDES } from "../domains/fixtures.ts"
 import { MAIL_OVERRIDES } from "../mail/fixtures.ts"
 import { SETTINGS_AGENTS_OVERRIDES } from "../settings/agents-fixtures.ts"
 import { SETTINGS_OVERRIDES } from "../settings/fixtures.ts"
+import { INBOUND_OVERRIDES } from "../settings/inbound/fixtures.ts"
 import { TRANSACTIONAL_OVERRIDES } from "../transactional/fixtures.ts"
 import { TRANSACTIONAL_KEYS_OVERRIDES } from "../transactional/keys-fixtures.ts"
 
@@ -178,6 +179,7 @@ const OPS_OVERRIDES: readonly Override[] = [
   ...DOMAINS_OVERRIDES,
   ...ANALYTICS_OVERRIDES,
   ...SETTINGS_OVERRIDES,
+  ...INBOUND_OVERRIDES,
   ...SETTINGS_AGENTS_OVERRIDES,
 ]
 

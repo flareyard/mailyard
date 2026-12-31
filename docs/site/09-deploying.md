@@ -59,5 +59,7 @@ The `/v1/session/flareyard/*` routes exist only on Flareyard installs; on a self
 
 ## Health
 
-- `GET {{origin}}/healthz` answers without a key and checks the database.
+- `GET {{origin}}/healthz` answers without a key and checks that the database can be read and can save. It answers 503 when either fails, with `database` set to `unreachable` or `read-only`.
+- `read-only` usually means your Cloudflare account has reached its D1 storage limit. Mailyard emails the owner within the hour and once a day until it's fixed (this needs `MAILYARD_SYSTEM_FROM` or `DEFAULT_FROM`). Mail that arrives meanwhile is kept and filed once saving works again.
+- **Settings → Undelivered mail** lists messages that arrived but aren't in any mailbox, with the reason and a **Try again** button.
 - `GET {{origin}}/v1/health` (admin key) reports sending, domains and quota.

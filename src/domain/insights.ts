@@ -17,6 +17,7 @@ import { CloudflareEmail } from "../services/CloudflareEmail.ts"
 import { Database } from "../services/Database.ts"
 import { Governor } from "../services/Governor.ts"
 import { eventCoverage } from "./eventCoverage.ts"
+import { databaseReason } from "./storageWatch.ts"
 
 /**
  * Email Service pricing, measured 2026-10-16 (developers.cloudflare.com/email-service/platform/pricing):
@@ -589,10 +590,15 @@ export const health = Effect.fn("insights.health")(function* () {
     Effect.as(true),
     Effect.orElseSucceed(() => false),
   )
+  const refused = db ? yield* database.writable.pipe(Effect.as(null), Effect.catch(Effect.succeed)) : null
   checks.push({
     name: "database",
-    status: db ? "ok" : "fail",
-    detail: db ? "D1 reachable." : "D1 unreachable.",
+    status: db && !refused ? "ok" : "fail",
+    detail: !db
+      ? "D1 unreachable."
+      : refused
+        ? `D1 can be read but refuses to save: ${databaseReason(refused)}`
+        : "D1 reachable, and saving works.",
   })
 
   const sender =

@@ -37,6 +37,8 @@ export function subjectRoute(subject: { type: string; id: string } | null | unde
       return `/audience/imports/${subject.id}`
     case "export":
       return `/audience/exports/${subject.id}`
+    case "inbound":
+      return "/settings/inbound"
     default:
       return null
   }
