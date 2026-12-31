@@ -248,6 +248,18 @@ describe("a draft whose job was lost", () => {
       expect(store.nextDue()).toBeNull()
     }))
 
+  it("Send never misses its own time, however long the mailbox took to answer", () =>
+    withClock((store, clock) => {
+      const { draft } = store.saveDraft({ to: [{ name: null, address: "x@example.org" }], subject: "Now" })
+      // A time worked out before a slow wake-up is refused; a wait is counted from when the mailbox hears it.
+      expect(() => store.scheduleDraft(draft.id, clock.now - 1)).toThrow("in the future")
+      expect(store.scheduleDraft(draft.id, { inMs: 0 }).draft).toMatchObject({
+        status: "scheduled",
+        sendAt: clock.now,
+      })
+      expect(store.runDue().dueDrafts).toEqual([draft.id])
+    }))
+
   it("a late duplicate job can't take a draft its author sent again off the schedule", () =>
     withClock((store, clock) => {
       const { draft } = store.saveDraft({ to: [{ name: null, address: "x@example.org" }], subject: "Again" })
