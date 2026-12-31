@@ -25,6 +25,16 @@ bun run deploy
 
 That builds the web app, creates the queues, deploys the Worker (Wrangler makes the database and bucket), applies the migrations and sets the signing secrets. It is safe to run again. It ends by printing a one-time claim link: open it, name the workspace and yourself, and you're the owner, signed in. `bun run claim-link https://<your address>` prints a new one.
 
+### If you're locked out
+
+Sign-in links arrive by email. If sending isn't set up yet, or the owner can't read that inbox, print a link instead:
+
+```sh
+bun run owner-link https://<your address>
+```
+
+It signs in the workspace's owner, works once within 15 minutes, and is recorded in the audit log. It needs Wrangler signed in to the Cloudflare account Mailyard runs in. On a Flareyard install, **Open Mailyard** signs the owner in without email.
+
 Some screens need a Cloudflare API token that a self-deploy sets as a Worker secret (Flareyard installs don't need them):
 
 | Secret | Turns on |

@@ -12,9 +12,14 @@
  * 6. On a workspace nobody has claimed, prints a one-time claim link: the way in, instead of an
  *    admin key. `bun run claim-link` prints a new one (and voids the last).
  *
+ * `bun run owner-link https://<address>` prints a one-time sign-in link for the owner of a claimed
+ * workspace: the way back in when sign-in mail can't be sent or read. It needs the same Cloudflare
+ * access as a deploy.
+ *
  * The Deploy to Cloudflare button runs this as the deploy command.
  */
 import { parseJsonc } from "../tools/manifest/resources.ts"
+import { missingSecrets, OWNER_SQL, type Owner, ownerLink, ownerLinkSql } from "./access.ts"
 
 const ROOT = new URL("..", import.meta.url).pathname
 /** Secrets Mailyard signs and seals with. Generated when missing; never shown. */
@@ -90,6 +95,23 @@ const mintClaimLink = async (origin: string) => {
   return `${origin}/claim#token=${token}`
 }
 
+/** Makes a one-time sign-in link for the workspace's owner, or null when nobody has claimed it. */
+const mintOwnerLink = async (origin: string) => {
+  const owner = (await d1(OWNER_SQL))[0] as Owner | undefined
+  if (!owner) return null
+  const token = random(32)
+  const id = () => crypto.randomUUID().replaceAll("-", "")
+  const statements = ownerLinkSql({
+    owner,
+    tokenHash: await sha256(token),
+    linkId: `sil_${id()}`,
+    auditId: `aud_${id()}`,
+    now: Date.now(),
+  })
+  for (const sql of statements) await d1(sql)
+  return { owner, link: ownerLink(origin, token) }
+}
+
 /** The deployment's address: MAILYARD_PUBLIC_ORIGIN when set, else the workers.dev URL Wrangler printed. */
 const originFrom = (deployOutput: string) => {
   const configured = config.vars?.MAILYARD_PUBLIC_ORIGIN?.trim()
@@ -109,7 +131,22 @@ if (claimOnly) {
   console.log(
     link
       ? `\nClaim your Mailyard (works once; running this again replaces it):\n\n  ${link}\n`
-      : "\nThis workspace is already claimed: sign in with an emailed link instead.\n",
+      : "\nThis workspace is already claimed: sign in with an emailed link, or run `bun run owner-link`.\n",
+  )
+  process.exit(0)
+}
+
+if (process.argv.includes("--owner-link")) {
+  const origin = process.argv.find((a) => a.startsWith("https://")) ?? config.vars?.MAILYARD_PUBLIC_ORIGIN
+  if (!origin) {
+    console.error("usage: bun run owner-link https://<your Mailyard's address>")
+    process.exit(2)
+  }
+  const made = await mintOwnerLink(origin)
+  console.log(
+    made
+      ? `\nSign in as ${made.owner.name} (${made.owner.email}), the owner. The link works once, for 15 minutes:\n\n  ${made.link}\n`
+      : "\nNobody has claimed this workspace yet: run `bun run claim-link` instead.\n",
   )
   process.exit(0)
 }
@@ -150,10 +187,14 @@ if ((await wrangler(["d1", "migrations", "apply", database, "--remote"])).code !
 
 step(5, "Signing secrets")
 const listed = await wrangler(["secret", "list", "--format", "json"], { quiet: true })
-const present = new Set(
-  listed.code === 0 ? (JSON.parse(listed.out) as Array<{ name: string }>).map((s) => s.name) : [],
-)
-const missing = GENERATED.filter((name) => !present.has(name))
+let missing: ReadonlyArray<string>
+try {
+  missing = missingSecrets(listed, GENERATED)
+} catch (error) {
+  // Guessing "none are set" would replace the keys in use.
+  console.error(`   ${(error as Error).message}\n   Nothing was changed. Run \`bun run deploy\` again.`)
+  process.exit(1)
+}
 if (missing.length === 0) console.log("   all set")
 else {
   const values = Object.fromEntries(missing.map((name) => [name, random(32)]))
@@ -173,7 +214,7 @@ else {
     console.log(
       link
         ? `\n   Claim your Mailyard here. The link works once, and only this output shows it:\n\n   ${link}\n`
-        : "   Already claimed: sign in with an emailed link.",
+        : "   Already claimed: sign in with an emailed link, or run `bun run owner-link`.",
     )
   } catch (error) {
     console.log(
