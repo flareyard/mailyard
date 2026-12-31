@@ -1928,12 +1928,15 @@ export class MailboxStore {
   }
 
   /** Puts a draft on the schedule. At `sendAt` the alarm marks it `due` for the sender. */
-  scheduleDraft(id: string, sendAt: number, track: DraftTracking | null = null) {
+  /** `when` is a chosen time, which must be ahead, or a wait from now, for Send and its undo window. */
+  scheduleDraft(id: string, when: number | { readonly inMs: number }, track: DraftTracking | null = null) {
     return this.transaction(() => {
+      const sendAt = typeof when === "number" ? when : this.now() + Math.max(0, when.inMs)
       const draft = this.draft(id)
       if (!draft) throw mailboxError("not_found", `No draft ${id}`)
       if (draft.status === "due") throw mailboxError("draft_locked", `Draft ${id} is being sent`)
-      if (!(sendAt > this.now())) throw mailboxError("invalid", "A scheduled send is in the future")
+      if (typeof when === "number" && !(when > this.now()))
+        throw mailboxError("invalid", "A scheduled send is in the future")
       if (draft.to.length + draft.cc.length + draft.bcc.length === 0) {
         throw mailboxError("invalid", "A scheduled draft needs at least one recipient")
       }

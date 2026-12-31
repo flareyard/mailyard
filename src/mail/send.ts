@@ -201,24 +201,24 @@ export const sendDraft = Effect.fn("mail.sendDraft")(function* (input: {
       return { draft, sendAt: null, undoUntil: null, approval }
     }
   }
-  const now = Date.now()
   const undoable = input.sendAt === undefined
-  // An undo window of 0 means "at once": a quarter-second ahead, so the mailbox, which refuses a
-  // time already past, still accepts it when the call takes a moment to arrive.
-  const at =
-    input.sendAt ??
-    now + Math.max(250, input.undoSeconds !== undefined ? input.undoSeconds * 1000 : undoWindowMs(env))
-  if (!undoable && at <= now)
+  // Send waits out its undo window on the mailbox's own clock: a time worked out here could have passed
+  // by the time a sleeping mailbox wakes, and it refuses a time that has.
+  const when = input.sendAt ?? {
+    inMs: input.undoSeconds !== undefined ? input.undoSeconds * 1000 : undoWindowMs(env),
+  }
+  if (typeof when === "number" && when <= Date.now())
     return yield* new SendInvalid({ field: "sendAt", message: "A scheduled send is in the future." })
   const result = yield* callMailbox(input.mailboxId, (stub) =>
     stub.scheduleDraft(
       input.draftId,
-      at,
+      when,
       { mailboxId: input.mailboxId, origin: input.origin },
       input.track ? { opens: input.track.opens === true, clicks: input.track.clicks === true } : null,
     ),
   )
-  return { draft: result.draft, sendAt: at as number | null, undoUntil: undoable ? at : null, approval: null }
+  const at = result.draft.sendAt
+  return { draft: result.draft, sendAt: at, undoUntil: undoable ? at : null, approval: null }
 })
 
 /** Undoes a send inside its window, or cancels a scheduled one: the draft goes back to drafts. */

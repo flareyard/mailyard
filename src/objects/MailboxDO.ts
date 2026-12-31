@@ -414,7 +414,7 @@ export class MailboxDO extends DurableObject<Env> {
    */
   async scheduleDraft(
     id: string,
-    sendAt: number,
+    when: number | { readonly inMs: number },
     context?: { readonly mailboxId: string; readonly origin: string | null },
     track?: { readonly opens: boolean; readonly clicks: boolean } | null,
   ) {
@@ -422,7 +422,7 @@ export class MailboxDO extends DurableObject<Env> {
       this.store.setMeta("mailboxId", context.mailboxId)
       if (context.origin) this.store.setMeta("origin", context.origin)
     }
-    return await this.apply(this.store.scheduleDraft(id, sendAt, track ?? null))
+    return await this.apply(this.store.scheduleDraft(id, when, track ?? null))
   }
 
   async applyRule(
