@@ -555,6 +555,10 @@ export const messagesOut = sqliteTable(
     index("messages_out_template").on(t.templateId, t.createdAt),
     /** Segment campaign rules and the dry run read a contact's campaign mail (HAL-3423). */
     index("messages_out_contact").on(t.contactId, t.createdAt),
+    /** The hourly sweep for stranded sends: only the few rows Email Service hasn't accepted. */
+    index("messages_out_open")
+      .on(t.status, t.nextAttemptAt)
+      .where(sql`cf_message_id is null and status in ('queued', 'deferred')`),
   ],
 )
 

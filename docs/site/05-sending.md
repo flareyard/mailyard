@@ -51,7 +51,7 @@ curl {{origin}}/v1/send \
 One entry per recipient. `email` is the message's id. `status` is:
 
 - `sent`: Cloudflare accepted it.
-- `deferred`: a temporary failure; Mailyard retries it on its own.
+- `deferred`: a temporary failure; Mailyard retries it on its own. A temporary fault gets 8 tries over about two hours. A send held up by the daily quota is tried every hour for up to three days, because the quota comes back at midnight UTC.
 - `failed`: it could not be sent; the message's page in **Transactional → Messages** says why.
 - `rejected`: not attempted, because the address is on the suppression list (it bounced or complained before).
 

@@ -232,7 +232,7 @@ describe("send queue", () => {
     }
     await env.STORE.put(`out/${id}.json`, JSON.stringify(rendered))
     await env.DB.prepare(
-      "insert into messages_out (id, stream, recipient, sender, subject, status, attempts, rendered_key) values (?, 'transactional', 'later@example.net', 'hello@mailyard.test', 'Later', 'deferred', 1, ?)",
+      "insert into messages_out (id, stream, recipient, sender, subject, status, attempts, next_attempt_at, rendered_key) values (?, 'transactional', 'later@example.net', 'hello@mailyard.test', 'Later', 'deferred', 1, 1, ?)",
     )
       .bind(id, `out/${id}.json`)
       .run()
