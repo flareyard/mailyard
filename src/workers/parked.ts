@@ -4,7 +4,7 @@ import { Bindings, type Env } from "../Bindings.ts"
 /**
  * Queue messages that ran out of retries, set aside in R2 so they outlive the queue's four days. The
  * hourly cron queues them again once the database saves (src/workers/scheduled.ts). Handling one twice
- * is safe: both consumers are idempotent, as at-least-once delivery already asks of them.
+ * is safe: their consumers are idempotent, as at-least-once delivery already asks of them.
  */
 
 const PREFIX = "parked/"
@@ -13,23 +13,32 @@ const PER_RUN = 1000
 const BATCH = 100
 /** A delivery event that still can't be applied after this long never will be. Mail is never dropped. */
 const EVENT_TTL = 14 * 24 * 3_600_000
+/** Entering an automation this long after what triggered it would be worse than not entering. */
+const TRIGGER_TTL = 3 * 24 * 3_600_000
 
 const queuesOf = (env: Env): Record<string, Queue<unknown>> => ({
   "mailyard-inbound": env.INBOUND_QUEUE as Queue<unknown>,
   "mailyard-email-events": env.EMAIL_EVENTS_QUEUE,
+  "mailyard-automation-triggers": env.AUTOMATION_QUEUE as Queue<unknown>,
 })
 
 const eventTime = (body: unknown) => {
   const at = (body as { metadata?: { eventTimestamp?: unknown } } | null)?.metadata?.eventTimestamp
   return typeof at === "string" ? Date.parse(at) : Number.NaN
 }
+const triggerTime = (body: unknown) => Number((body as { at?: unknown } | null)?.at ?? Number.NaN)
+
+/** Whether a message is too old to be worth queueing again. Inbound mail never is. */
+const expired = (queue: string, body: unknown, now: number) =>
+  (queue === "mailyard-email-events" && now - eventTime(body) > EVENT_TTL) ||
+  (queue === "mailyard-automation-triggers" && now - triggerTime(body) > TRIGGER_TTL)
 
 /** Sets one dead-lettered message aside, and acks it once it's safely stored. */
 export const park = (queue: string, message: Message<unknown>, now = Date.now()) =>
   Effect.gen(function* () {
     const { STORE } = yield* Bindings
-    if (queue === "mailyard-email-events" && now - eventTime(message.body) > EVENT_TTL) {
-      yield* Effect.logError("parked: dropping a delivery event that never applied", message.id)
+    if (expired(queue, message.body, now)) {
+      yield* Effect.logError(`parked: dropping a message from ${queue} that never applied`, message.id)
       return message.ack()
     }
     yield* Effect.tryPromise(() =>

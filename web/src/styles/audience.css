@@ -43,6 +43,7 @@
 .fchip-add{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:var(--radius-pill);border:1px dashed var(--gray-600);background:none;font:var(--text-button-12);color:var(--my-fg);cursor:pointer}
 .fchip-add:hover{background:var(--gray-200);border-style:solid}
 .urlline{display:flex;align-items:center;gap:8px;min-width:0;font:var(--text-label-12);color:var(--my-muted)}
+.urlline .copy-btn{flex:none}
 .urlline code{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--my-fg)}
 .count-line{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;font:var(--text-label-13);color:var(--my-muted)}
 .count-line b{color:var(--my-fg);font-weight:600;font-variant-numeric:tabular-nums}

@@ -1,7 +1,10 @@
 import { createExecutionContext, createMessageBatch, getQueueResult } from "cloudflare:test"
 import { env } from "cloudflare:workers"
 import { afterEach, beforeAll, describe, expect, it } from "vitest"
+import type { Env } from "../../src/Bindings.ts"
+import { sweepStrandedDeliveries } from "../../src/domain/webhooks.ts"
 import worker from "../../src/workers/api.ts"
+import { runtimeFor } from "../../src/workers/inbound.ts"
 import { ADMIN, call, createKey, json } from "../helpers.ts"
 
 let secret = ""
@@ -254,6 +257,51 @@ describe("delivery", () => {
     const [hit] = received
     expect(await verify(rotated.secret, hit?.headers ?? {}, hit?.body ?? "")).toBe(true)
     expect(await verify(body.secret, hit?.headers ?? {}, hit?.body ?? "")).toBe(false)
+  })
+
+  it("queues a delivery whose job was lost again, and closes one nobody could send for days", async () => {
+    const live = (await createHook(["*"])).body.endpoint
+    const off = (await createHook(["*"])).body.endpoint
+    await env.DB.prepare("update webhook_endpoints set enabled = 0 where id = ?").bind(off.id).run()
+    const HOUR = 3_600_000
+    const now = Date.now()
+    const row = async (endpoint: string, status: string, created: number, next: number | null) => {
+      const id = `whd_${crypto.randomUUID()}`
+      await env.DB.prepare(
+        "insert into webhook_deliveries (id, endpoint_id, event_id, event_type, payload, status, created_at, next_attempt_at) values (?, ?, ?, 'message.sent', '{}', ?, ?, ?)",
+      )
+        .bind(id, endpoint, `evt_${id}`, status, created, next)
+        .run()
+      return id
+    }
+    const neverQueued = await row(live.id, "pending", now - 2 * HOUR, null)
+    const lostRetry = await row(live.id, "retrying", now - 9 * HOUR, now - 2 * HOUR)
+    const waiting = await row(live.id, "retrying", now - 9 * HOUR, now + 60_000)
+    const justMade = await row(live.id, "pending", now - 60_000, null)
+    const disabled = await row(off.id, "pending", now - 2 * HOUR, null)
+    const days = await row(live.id, "retrying", now - 90 * HOUR, now - 80 * HOUR)
+
+    const queued: Array<string> = []
+    const bindings = {
+      ...env,
+      WEBHOOK_QUEUE: {
+        sendBatch: async (m: Array<{ body: { deliveryId: string } }>) =>
+          void queued.push(...m.map((x) => x.body.deliveryId)),
+      },
+    } as unknown as Env
+    const sweep = () => runtimeFor(bindings).runPromise(sweepStrandedDeliveries(now))
+    await sweep()
+    expect(queued).toEqual(expect.arrayContaining([neverQueued, lostRetry]))
+    for (const id of [waiting, justMade, disabled, days]) expect(queued).not.toContain(id)
+    expect(await deliveryRow(days)).toMatchObject({ status: "dead" })
+    // One sweep queues each once; the next waits its turn.
+    queued.length = 0
+    await sweep()
+    expect(queued).toEqual([])
+    const alert = await env.DB.prepare("select count(*) n from alerts where key = ? and resolved_at is null")
+      .bind(`webhook_dead_letter:${live.id}`)
+      .first<{ n: number }>()
+    expect(alert?.n).toBe(1)
   })
 
   it("doesn't deliver to a disabled endpoint", async () => {

@@ -60,7 +60,7 @@ Verify against the raw body, before parsing it, and reject timestamps more than 
 
 ## Retries
 
-Answer with any `2xx` within 10 seconds. Anything else is retried with growing gaps (30 seconds, then 1, 2, 4, 8, 16 and 32 minutes), 8 attempts in all. After that the delivery is marked dead. Dead deliveries wait in **Transactional → Webhooks**; replay one with `POST /v1/webhooks/{id}/deliveries/{deliveryId}/replay`, or all of them with `POST /v1/webhooks/{id}/deliveries/replay`.
+Answer with any `2xx` within 10 seconds. Anything else is retried with growing gaps (30 seconds, then 1, 2, 4, 8, 16 and 32 minutes), 8 attempts in all. After that the delivery is marked dead. If Mailyard itself was down, deliveries go out when it's back; one it couldn't send for three days is marked dead instead. Dead deliveries wait in **Transactional → Webhooks**; replay one with `POST /v1/webhooks/{id}/deliveries/{deliveryId}/replay`, or all of them with `POST /v1/webhooks/{id}/deliveries/replay`.
 
 ## Waking an agent
 

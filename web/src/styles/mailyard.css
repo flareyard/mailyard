@@ -777,6 +777,8 @@ a.att:hover{background:var(--gray-100);border-color:var(--my-border-strong)}
 .feed .f-text a{color:var(--my-fg);font-weight:600;text-decoration:none}
 .feed .f-text a:hover{text-decoration:underline;text-underline-offset:3px}
 .feed time{font:var(--text-label-12);color:var(--my-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+/* Very narrow (a phone zoomed in): the time goes under the text instead of squeezing it. */
+@media (max-width:340px){.feed li{grid-template-columns:28px minmax(0,1fr)}.feed time{grid-column:2}}
 
 /* ───────── 16. Auth ───────── */
 .auth{min-height:100vh;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);background:var(--background-100)}
@@ -866,7 +868,10 @@ a.att:hover{background:var(--gray-100);border-color:var(--my-border-strong)}
  */
 @media (pointer:coarse){
   .dt .check,.switch,.th-sort,.fchip a,.fchip button,.dead-badge{min-height:24px}
-  .fchip button{min-width:24px}
+  .fchip a,.fchip button,.chip button{min-width:24px;min-height:24px}
+  /* audience.css drops the row height of .dt .check, so the cell's class is needed to win over it. */
+  .dt .sel .check{min-width:24px;min-height:24px}
+  .health-domain a{display:inline-flex;align-items:center;min-height:24px}
   .crumbs a,.panel-title a,.cell-link,.row-title,.link,.link-quiet,.fy-byline{display:inline-flex;align-items:center;min-height:24px}
 }
 /* Funnel on very narrow screens: the label takes the whole first row; bar, count and share share the second. */

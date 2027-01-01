@@ -7,7 +7,7 @@ import { Bindings } from "../Bindings.ts"
 import { mailboxes, type WebhookFilter, webhookDeliveries, webhookEndpoints } from "../db/schema.ts"
 import { Ids } from "../kit/index.ts"
 import { currentRequestId } from "../kit/requestContext.ts"
-import { Database } from "../services/Database.ts"
+import { chunksOf, Database } from "../services/Database.ts"
 import { clearAlert, raiseAlert } from "./alerts.ts"
 import { sampleEventData } from "./webhookSamples.ts"
 
@@ -246,7 +246,7 @@ const drainHeld = Effect.fn("webhooks.drainHeld")(function* (endpointId: string)
   yield* database.query("webhooks.unhold", (db) =>
     db
       .update(webhookDeliveries)
-      .set({ status: "pending" })
+      .set({ status: "pending", nextAttemptAt: Date.now() })
       .where(and(eq(webhookDeliveries.endpointId, endpointId), eq(webhookDeliveries.status, "paused")))
       .run(),
   )
@@ -642,7 +642,7 @@ export const syncDeadLetterAlert = (endpoint: { readonly id: string; readonly ur
       kind: "webhook_dead_letter",
       severity: "warning",
       title: `${n} webhook ${n === 1 ? "delivery" : "deliveries"} to ${hostOf(endpoint.url)} failed for good`,
-      detail: `They were tried ${MAX_WEBHOOK_ATTEMPTS} times over about two hours. Fix the endpoint, then replay them.`,
+      detail: `Mailyard stopped after ${MAX_WEBHOOK_ATTEMPTS} tries, or after three days without getting one out. Each delivery says why. Fix the endpoint, then replay them.`,
       subject: { type: "webhook", id: endpoint.id },
       count: n,
     })
@@ -664,7 +664,7 @@ export const replay = Effect.fn("webhooks.replay")(function* (endpointId: string
   const row = yield* database.query("webhooks.replay", (db) =>
     db
       .update(webhookDeliveries)
-      .set({ status: "pending", attempts: 0, nextAttemptAt: null })
+      .set({ status: "pending", attempts: 0, nextAttemptAt: Date.now() })
       .where(and(eq(webhookDeliveries.id, deliveryId), eq(webhookDeliveries.endpointId, endpointId)))
       .returning()
       .get(),
@@ -681,6 +681,78 @@ export const replay = Effect.fn("webhooks.replay")(function* (endpointId: string
   )
   if (endpoint) yield* syncDeadLetterAlert(endpoint)
   return { id: row.id, status: row.status }
+})
+
+/** A delivery this far past its time lost its queue job: the longest wait between tries is 32 minutes. */
+const STRANDED_MS = 3_600_000
+const STRANDED_PER_SWEEP = 500
+/** One nobody could send for this long is closed, so old news doesn't arrive as if it were new. */
+const STRANDED_GIVE_UP_MS = 3 * 24 * 3_600_000
+
+/**
+ * The hourly sweep for deliveries nothing is working on: their job ran out of retries while the database
+ * was down, or was never queued. They go back on the queue, or, when they're days old, become dead
+ * letters, which raise the alert and can be replayed. Receivers de-duplicate on webhook-id as ever.
+ */
+export const sweepStrandedDeliveries = Effect.fn("webhooks.sweepStranded")(function* (now = Date.now()) {
+  const database = yield* Database
+  const due = sql<number>`coalesce(${webhookDeliveries.nextAttemptAt}, ${webhookDeliveries.createdAt})`
+  const found = yield* database.query("webhooks.stranded", (db) =>
+    db
+      .select({
+        id: webhookDeliveries.id,
+        createdAt: webhookDeliveries.createdAt,
+        endpointId: webhookEndpoints.id,
+        url: webhookEndpoints.url,
+      })
+      .from(webhookDeliveries)
+      .innerJoin(webhookEndpoints, eq(webhookEndpoints.id, webhookDeliveries.endpointId))
+      .where(
+        and(
+          // d1: bounded: two statuses.
+          inArray(webhookDeliveries.status, ["pending", "retrying"]),
+          sql`${due} < ${now - STRANDED_MS}`,
+          eq(webhookEndpoints.enabled, true),
+          eq(webhookEndpoints.paused, false),
+        ),
+      )
+      .orderBy(webhookDeliveries.createdAt)
+      .limit(STRANDED_PER_SWEEP)
+      .all(),
+  )
+  /** Only those still stranded: an attempt under way, or another sweep, may have got there first. */
+  const claim = (ids: ReadonlyArray<string>, set: Partial<typeof webhookDeliveries.$inferInsert>) =>
+    Effect.forEach(chunksOf(ids), (chunk) =>
+      database.query("webhooks.strandedClaim", (db) =>
+        db
+          .update(webhookDeliveries)
+          .set(set)
+          .where(
+            and(
+              inArray(webhookDeliveries.id, chunk),
+              inArray(webhookDeliveries.status, ["pending", "retrying"]),
+              sql`${due} < ${now - STRANDED_MS}`,
+            ),
+          )
+          .returning({ id: webhookDeliveries.id })
+          .all(),
+      ),
+    ).pipe(Effect.map((rows) => rows.flat().map((r) => r.id)))
+
+  const old = found.filter((d) => d.createdAt < now - STRANDED_GIVE_UP_MS)
+  const fresh = found.filter((d) => d.createdAt >= now - STRANDED_GIVE_UP_MS)
+  const closed = yield* claim(
+    old.map((d) => d.id),
+    { status: "dead", nextAttemptAt: null, lastError: "Mailyard couldn't send it for three days." },
+  )
+  for (const [id, url] of new Map(old.map((d) => [d.endpointId, d.url])))
+    yield* syncDeadLetterAlert({ id, url })
+  const requeued = yield* claim(
+    fresh.map((d) => d.id),
+    { nextAttemptAt: now },
+  )
+  if (requeued.length > 0) yield* (yield* WebhookQueue).enqueueMany(requeued)
+  return { requeued: requeued.length, closed: closed.length }
 })
 
 /** How many dead deliveries one bulk replay takes; the rest wait for the next call (`remaining`). */
@@ -709,7 +781,7 @@ export const replayDead = Effect.fn("webhooks.replayDead")(function* (endpointId
     yield* database.query("webhooks.replayDead", (db) =>
       db
         .update(webhookDeliveries)
-        .set({ status: "pending", attempts: 0, nextAttemptAt: null })
+        .set({ status: "pending", attempts: 0, nextAttemptAt: Date.now() })
         .where(and(inArray(webhookDeliveries.id, chunk), eq(webhookDeliveries.status, "dead")))
         .run(),
     )

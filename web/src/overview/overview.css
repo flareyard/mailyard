@@ -57,6 +57,12 @@
   text-decoration: none;
   color: inherit;
 }
+/* On its own in a table cell it's a tap target, not a word in a sentence. */
+td > .ov-plain-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
 .ov-inherit {
   color: inherit;
 }
@@ -129,6 +135,11 @@
   color: inherit;
   padding: 10px 12px 10px 0;
   border-bottom: 1px solid var(--gray-300);
+  white-space: normal;
+  /* Zoomed in on a phone, the sum beside it wraps before the label is squeezed to a word a line. */
+  min-width: 5.5rem;
+}
+.table th.ov-th-plain + td {
   white-space: normal;
 }
 .table th.ov-th-plain.muted {

@@ -545,7 +545,7 @@
   },
   "upgrade": {
     "migrations": "drizzle",
-    "notes": "CHANGELOG.md"
+    "notes": "Going back to 0.3.3 or earlier isn't supported: older versions don't know the saved state newer ones write. What changed is in CHANGELOG.md."
   },
   "signIn": {
     "start": "/v1/session/flareyard/start",
