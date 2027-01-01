@@ -177,7 +177,8 @@
       // Set aside in R2 rather than dropped after four days. No dead-letter queue of their own: the only
       // way to fail is R2 being down, so they retry for as long as Queues allows.
       { "queue": "mailyard-inbound-dlq", "max_batch_size": 25, "max_retries": 100 },
-      { "queue": "mailyard-email-events-dlq", "max_batch_size": 100, "max_retries": 100 }
+      { "queue": "mailyard-email-events-dlq", "max_batch_size": 100, "max_retries": 100 },
+      { "queue": "mailyard-automation-triggers-dlq", "max_batch_size": 100, "max_retries": 100 }
     ]
   },
   // Hourly: the delivery-events watchdog (src/workers/scheduled.ts).

@@ -57,6 +57,12 @@
   text-decoration: none;
   color: inherit;
 }
+/* On its own in a table cell it's a tap target, not a word in a sentence. */
+td > .ov-plain-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
 .ov-inherit {
   color: inherit;
 }

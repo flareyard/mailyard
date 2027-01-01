@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { CONSUMED_QUEUES, PARKED_QUEUES } from "../src/workers/queue.ts"
+import { CONSUMED_QUEUES, PARKED_QUEUES, SWEPT_QUEUES } from "../src/workers/queue.ts"
 import config from "../wrangler.jsonc?raw"
 
 /** JSONC to JSON: drop // comments that are not inside strings. */
@@ -21,6 +21,11 @@ describe("wrangler.jsonc queues", () => {
       expect(consumers.get(queue)?.dead_letter_queue).toBe(`${queue}-dlq`)
     }
     expect([...consumers.keys()].sort()).toEqual([...CONSUMED_QUEUES, ...Object.keys(PARKED_QUEUES)].sort())
+  })
+
+  it("says what becomes of every dead letter: set aside, or swept from its record", () => {
+    const deadLetters = wrangler.queues.consumers.flatMap((c) => c.dead_letter_queue ?? [])
+    expect([...Object.keys(PARKED_QUEUES), ...Object.keys(SWEPT_QUEUES)].sort()).toEqual(deadLetters.sort())
   })
 
   it("produces to every queue the Worker sends to itself, and the mail-events lane", () => {

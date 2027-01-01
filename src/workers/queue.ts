@@ -36,12 +36,24 @@ export const CONSUMED_QUEUES = [
 
 /**
  * The dead-letter queues this Worker reads. A dead-letter queue drops its messages after four days, and
- * these two hold what exists nowhere else: who a stored message was for, and how a sent one fared.
- * Their messages are set aside in R2 (src/workers/parked.ts) and queued again by the hourly cron.
+ * these hold what exists nowhere else: who a stored message was for, how a sent one fared, and who should
+ * enter an automation. Their messages are set aside in R2 (src/workers/parked.ts) and queued again by the
+ * hourly cron.
  */
 export const PARKED_QUEUES = {
   [`${INBOUND_QUEUE}-dlq`]: INBOUND_QUEUE,
   [`${EMAIL_EVENTS_QUEUE}-dlq`]: EMAIL_EVENTS_QUEUE,
+  [`${AUTOMATION_QUEUE}-dlq`]: AUTOMATION_QUEUE,
+} as const
+
+/**
+ * The dead-letter queues nothing reads, and what brings their work back instead. Their messages only name
+ * a record, and the record is what gets swept: replaying the message too would be a second way to send.
+ */
+export const SWEPT_QUEUES = {
+  [`${SEND_QUEUE}-dlq`]: "sweepStrandedSends, hourly (src/domain/outbox.ts)",
+  [`${WEBHOOK_QUEUE}-dlq`]: "sweepStrandedDeliveries, hourly (src/domain/webhooks.ts)",
+  [`${MAILBOX_SEND_QUEUE}-dlq`]: "the mailbox's own `handoff` schedule (src/mailbox/store.ts)",
 } as const
 
 /** 1 minute, doubling to 6 hours: ten tries take about 14 hours, so an outage isn't over in ten minutes. */

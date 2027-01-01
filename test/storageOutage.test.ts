@@ -160,6 +160,20 @@ describe("mail that arrives while the database refuses writes", () => {
     expect(await parked()).toEqual([expect.stringMatching(/^parked\/mailyard-email-events\//)])
   })
 
+  it("sets automation triggers aside, and lets go of ones three days old", async () => {
+    const job = (at: number) => ({ kind: "created", contactId: "con_x", at })
+    const now = Date.now()
+    await consume("mailyard-automation-triggers-dlq", [job(now), job(now - 4 * 86_400_000)])
+    expect(await parked()).toEqual([expect.stringMatching(/^parked\/mailyard-automation-triggers\//)])
+    const back: Array<unknown> = []
+    const bindings = {
+      ...env,
+      AUTOMATION_QUEUE: { sendBatch: async (m: Array<{ body: unknown }>) => void back.push(...m) },
+    } as unknown as Env
+    expect(await run(bindings, replayParked())).toBe(1)
+    expect(back).toEqual([{ body: job(now) }])
+  })
+
   it("doesn't ack a dead letter it couldn't store", async () => {
     const calls: Array<string> = []
     const message = {

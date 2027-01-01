@@ -10,6 +10,7 @@ import { snapshotAudience } from "../domain/overview.ts"
 import { pruneSessions } from "../domain/sessions.ts"
 import { watchStorage } from "../domain/storageWatch.ts"
 import { syncWithCloudflare } from "../domain/suppressions.ts"
+import { sweepStrandedDeliveries } from "../domain/webhooks.ts"
 import { ensureDeletionStarted } from "../domain/workspaceDeletion.ts"
 import { pruneOAuth } from "../oauth/grants.ts"
 import { deletionInstanceId } from "../workflows/workspaceDeletion.ts"
@@ -84,6 +85,15 @@ export const handleScheduled = (env: Env) =>
             : Effect.void,
         ),
         Effect.catchCause((cause) => Effect.logError("cron: stranded sends not swept", cause)),
+        Effect.andThen(sweepStrandedDeliveries()),
+        Effect.tap((s) =>
+          s.requeued + s.closed > 0
+            ? Effect.logWarning(
+                `cron: stranded webhooks, ${s.requeued} queued again, ${s.closed} closed as dead letters`,
+              )
+            : Effect.void,
+        ),
+        Effect.catchCause((cause) => Effect.logError("cron: stranded webhooks not swept", cause)),
         Effect.andThen(purgeSystemCopies()),
         Effect.catchCause((cause) => Effect.logError("cron: system mail copies not purged", cause)),
         Effect.andThen(pruneOAuth()),

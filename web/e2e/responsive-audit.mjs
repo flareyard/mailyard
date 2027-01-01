@@ -43,6 +43,8 @@ const PAGES = (args["pages-file"] ? readFileSync(String(args["pages-file"]), "ut
 if (!args.pages && !args["pages-file"]) throw new Error("say which pages: --pages a,b or --pages-file F ('' is the home page)");
 const COOKIE = typeof args.cookie === "string" ? args.cookie : null;
 const ANON = Boolean(args.anon);
+/** `--sizes phone-360,tablet-768`: a quick pass over some of the sizes. The full set is what gates a PR. */
+const ONLY_SIZES = args.sizes ? String(args.sizes).split(",") : null;
 const ZOOM = Boolean(args.zoom);
 const ASSERT = Boolean(args.assert);
 
@@ -90,7 +92,10 @@ export const ZOOM_VIEWPORTS = ZOOM_SCREENS.flatMap((z) =>
 );
 
 /** The sizes this run visits: the device set, or the zoom set with --zoom. */
-const SIZES = () => (ZOOM ? ZOOM_VIEWPORTS : VIEWPORTS);
+const SIZES = () => {
+  const all = ZOOM ? ZOOM_VIEWPORTS : VIEWPORTS;
+  return ONLY_SIZES ? all.filter((v) => ONLY_SIZES.includes(v.name)) : all;
+};
 
 
 
@@ -147,6 +152,9 @@ function measure() {
   for (const el of document.querySelectorAll(tapSel)) {
     if (!visible(el)) continue;
     if (el.closest("p, li > span, .prose")) continue; // inline links in running text
+    // A hint is running text too, unless the link is all there is to it.
+    const hint = el.matches("a") && el.closest(".hint");
+    if (hint && hint.textContent.trim() !== el.textContent.trim()) continue;
     // Exempt by design (touch.css says why): the study calendar's day squares, a dense data grid.
     if (el.closest(".hm-grid")) continue;
     // A label beside its own full-size field: the field is the target (tapping the label only focuses it).
@@ -233,11 +241,14 @@ async function contextFor(browser, vp, extra = {}) {
   return ctx;
 }
 
-async function settle(page) {
+/** `?fx=` picks sample data; any other parameter may open a sheet, and then the sheet is what to measure. */
+const opensSomething = (path) => [...new URL(path, "http://x").searchParams.keys()].some((k) => k !== "fx");
+
+async function settle(page, keepDialog = false) {
   await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
   await page.evaluate(() => document.fonts?.ready).catch(() => {});
   // Popups and tours would cover the page: close what announces itself as closable.
-  for (const sel of ['[data-tour] button[aria-label*="lose" i]', '[role=dialog] button[aria-label*="lose" i]', 'button:has-text("Skip")', 'button:has-text("Not now")', 'button:has-text("Got it")']) {
+  for (const sel of ['[data-tour] button[aria-label*="lose" i]', ...(keepDialog ? [] : ['[role=dialog] button[aria-label*="lose" i]']), 'button:has-text("Skip")', 'button:has-text("Not now")', 'button:has-text("Got it")']) {
     const b = await page.$(sel).catch(() => null);
     if (b && (await b.isVisible().catch(() => false))) await b.click({ timeout: 2000 }).catch(() => {});
   }
@@ -255,7 +266,7 @@ async function audit(browser) {
       const name = `${p.replace(/[/?=&]/g, "_")}__${vp.name}`;
       try {
         await page.goto(`${BASE}/${p}`, { waitUntil: "domcontentloaded", timeout: 45000 });
-        await settle(page);
+        await settle(page, opensSomething(`/${p}`));
         const m = await page.evaluate(measure);
         // Screen-sized frames down the page, as a person sees it: a full-page capture stretches the
         // window, which moves fixed chrome mid-page and reveals off-screen sheets.
