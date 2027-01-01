@@ -93,7 +93,12 @@ Through Flareyard, none of these tokens are asked for: the relay makes those cal
 2. **Inbound.** Route a domain's mail to the Worker with Email Routing, then add the domain in Mailyard (`POST /v1/domains`).
    - **A subdomain leaves the apex alone.** `POST /zones/<zone id>/email/routing/dns` with `{"name": "in.example.com"}` adds MX and SPF records on that subdomain only. Routing's DKIM key `cf2024-1._domainkey` goes on the apex, beside any existing provider's records, and the apex MX is not touched. Measured 2026-10-17 on in.flareyard.dev, with flareyard.dev's mail still on Spacemail.
    - **The apex moves its mail.** The same call without a subdomain adds and locks Cloudflare's MX on the apex, so the current provider stops receiving. Import the mailbox first (`POST /v1/mailboxes/:id/imports`), then switch.
-   - **Point the catch-all at the Worker:**
+   - **On a subdomain, add a rule for each address.** Cloudflare's catch-all covers the apex only ([docs](https://developers.cloudflare.com/email-service/configuration/subdomains/), read 2027-01-01), so by its account mail for a subdomain address without its own rule doesn't reach Mailyard, not even a catch-all mailbox there. Mailyard repoints a rule that exists but doesn't create one:
+     ```sh
+     POST /zones/<zone id>/email/routing/rules
+     {"matchers":[{"type":"literal","field":"to","value":"ana@in.example.com"}],"actions":[{"type":"worker","value":["mailyard-api"]}],"enabled":true}
+     ```
+   - **On the apex, point the catch-all at the Worker:**
      ```sh
      PUT /zones/<zone id>/email/routing/rules/catch_all
      {"matchers":[{"type":"all"}],"actions":[{"type":"worker","value":["mailyard-api"]}],"enabled":true}
