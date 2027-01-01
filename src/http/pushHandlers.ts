@@ -22,7 +22,8 @@ export const PushHandlers = HttpApiBuilder.group(
   "push",
   Effect.fn(function* (handlers) {
     const p = provideTo(yield* appContext)
-    const me = requireScope("read", "mail.read").pipe(Effect.map((caller) => caller.keyId))
+    const caller = requireScope("read", "mail.read")
+    const me = caller.pipe(Effect.map((c) => c.keyId))
     return handlers.handleAll({
       vapidKey: p(() =>
         me.pipe(
@@ -39,8 +40,8 @@ export const PushHandlers = HttpApiBuilder.group(
         ),
       ),
       subscribe: p(({ payload }) =>
-        me.pipe(
-          Effect.flatMap((owner) => subscribe(owner, payload)),
+        caller.pipe(
+          Effect.flatMap((c) => subscribe(c.keyId, payload, c.sessionId ?? null)),
           Effect.catchTag("PushInvalid", (e) =>
             Effect.fail(new InvalidRequest({ field: e.field, message: e.message })),
           ),

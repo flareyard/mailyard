@@ -126,6 +126,8 @@ export const subscribe = Effect.fn("push.subscribe")(function* (
     readonly keys: { readonly p256dh: string; readonly auth: string }
     readonly device?: string | null | undefined
   },
+  /** The browser's session, so ending that one stops these. Null for a key's own requests. */
+  sessionId: string | null = null,
 ) {
   if (!ENDPOINT.test(input.endpoint) || input.endpoint.length > 2_000)
     return yield* new PushInvalid({
@@ -152,6 +154,7 @@ export const subscribe = Effect.fn("push.subscribe")(function* (
         p256dh: input.keys.p256dh,
         auth: input.keys.auth,
         device: input.device?.slice(0, 200) ?? null,
+        sessionId,
         createdAt: now,
       })
       // The same browser subscribing again (or for someone else, after a sign-out): one row.
@@ -162,6 +165,7 @@ export const subscribe = Effect.fn("push.subscribe")(function* (
           p256dh: input.keys.p256dh,
           auth: input.keys.auth,
           device: input.device?.slice(0, 200) ?? null,
+          sessionId,
           failures: 0,
         },
       })

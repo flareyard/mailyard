@@ -71,9 +71,11 @@ export function AppFrame({
   }, [asked, navigate])
 
   const owner = me.data ? ownerOf(me.data) : null
+  const session = me.data?.session?.id ?? null
   useEffect(() => {
-    if (owner) keepOnlyFor(owner).catch(() => undefined)
-  }, [owner])
+    // Nothing here to tell the person about: the next page load tries again.
+    if (owner) keepOnlyFor(owner, session).catch(() => undefined)
+  }, [owner, session])
 
   const toggleSidebar = useCallback(() => {
     setSidebar((s) => {
