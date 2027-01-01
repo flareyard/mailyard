@@ -5,6 +5,7 @@
  */
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ApiError, api, type components, unwrap } from "../api/client.ts"
+import { leaveBrowser } from "../notifications/browser.ts"
 
 /** The live `GET /v1/me` body (HAL-3358, people and roles HAL-3361), straight from the generated schema. */
 export type Me = NonNullable<Awaited<ReturnType<typeof api.GET<"/v1/me", Record<string, never>>>>["data"]>
@@ -39,6 +40,8 @@ export function useSessionActions() {
       return me
     },
     async signOut() {
+      // While the session can still say so: this browser stops getting its notifications.
+      await leaveBrowser()
       try {
         await signOut()
       } finally {

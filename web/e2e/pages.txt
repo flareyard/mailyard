@@ -181,6 +181,10 @@ settings/gmail-mode?fx=fail
 settings/sessions
 settings/sessions?fx=error
 settings/sessions?fx=viewer
+settings/notifications
+settings/notifications?fx=empty
+settings/notifications?fx=error
+settings/notifications?fx=viewer
 settings/members
 settings/members?fx=owner
 settings/members?fx=admin
@@ -208,6 +212,7 @@ agents?sheet=agent-new
 settings/integrations?sheet=connect
 settings/integrations?rotate=key_01JAG2C5
 settings/integrations?revoke=key_01JAG2C5
+settings/integrations?disconnect=grt_01JAH7Q2
 agents/agt_hermes
 agents/agt_hermes?fx=new
 agents/agt_hermes?fx=error

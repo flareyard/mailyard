@@ -71,10 +71,6 @@ export function RepoPill() {
   )
 }
 
-export function PlannedTag({ issue }: { issue: string }) {
-  return <span className="tag planned-tag">planned · {issue}</span>
-}
-
 const RECIPIENTS: { key: Limits["recipients"]; label: string }[] = [
   { key: "any", label: "Anyone" },
   { key: "contacts", label: "Contacts only" },

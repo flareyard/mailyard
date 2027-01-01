@@ -1,10 +1,8 @@
 /**
  * Settings → Integrations (design: settings/integrations*.html, HANDOFF-ops §19–21, §32–33), top to bottom:
- * linked apps (HAL-3466, live), agent mailboxes (HAL-3460, live), the MCP server (HAL-3303), apps connected with OAuth
- * (HAL-3462, a proposal), keys for agents (HAL-3410), the tools table, alert channels (HAL-3465, live), starting
- * automations from mail (HAL-3467) and reshaping Mailyard with your own agent (in your repo).
- *
- * Planned panels say what they'll do and stay disabled with their issue; none of them shows invented rows.
+ * linked apps (HAL-3466), agent mailboxes (HAL-3460), the MCP server (HAL-3303), apps connected with OAuth (HAL-3462),
+ * keys for agents (HAL-3410), the tools table, alert channels (HAL-3465), starting automations from mail
+ * (HAL-3467) and reshaping Mailyard with your own agent (in your repo). All of it is live.
  */
 import { useQuery } from "@tanstack/react-query"
 import { getRouteApi, Link } from "@tanstack/react-router"
@@ -13,17 +11,18 @@ import { Gated } from "../../auth/NoPermission.tsx"
 import { useMe } from "../../auth/session.ts"
 import { fmtInt, num } from "../../lib/format.ts"
 import { CopyChip } from "../../ops/Copy.tsx"
-import { BuiltPill, Empty, PlannedPill, Time } from "../../ops/kit.tsx"
+import { BuiltPill, Empty, Time } from "../../ops/kit.tsx"
 import { isAdmin } from "../../ops/roles.ts"
 import { Icon } from "../../ui/icons.tsx"
 import { Panel, PanelError } from "../../ui/Panel.tsx"
 import { alertSettingsQuery } from "../alerts/AlertsPage.tsx"
 import { ConnectSheet } from "./ConnectSheet.tsx"
-import { AgentStatusPill, PlannedTag, RepoPill, ScopeTags, SectionHead } from "./common.tsx"
+import { AgentStatusPill, RepoPill, ScopeTags, SectionHead } from "./common.tsx"
 import { HermesLane } from "./HermesLane.tsx"
 import { RevokeKeySheet, RotateKeySheet } from "./KeySheets.tsx"
 import { LinkedApps } from "./LinkedApps.tsx"
 import { agentStatus, capPercent, localOf, MCP_PROTOCOLS, mcpUrl } from "./logic.ts"
+import { DisconnectSheet, OAuthApps } from "./OAuthApps.tsx"
 import { agentsQuery, approvalsQuery, mcpKeysQuery, webhooksQuery } from "./queries.ts"
 import { ToolsPanel } from "./ToolsPanel.tsx"
 import "./integrations.css"
@@ -40,8 +39,12 @@ export function Integrations() {
   const me = useMe().data
   const admin = isAdmin(me)
   const close = () => navigate({ search: (s) => (s.fx ? { fx: s.fx } : {}), replace: true })
-  const open = (next: { sheet?: "agent-new" | "connect"; rotate?: string; revoke?: string }) =>
-    navigate({ search: (s) => ({ ...(s.fx ? { fx: s.fx } : {}), ...next }) })
+  const open = (next: {
+    sheet?: "agent-new" | "connect"
+    rotate?: string
+    revoke?: string
+    disconnect?: string
+  }) => navigate({ search: (s) => ({ ...(s.fx ? { fx: s.fx } : {}), ...next }) })
 
   return (
     <>
@@ -57,7 +60,7 @@ export function Integrations() {
       <LinkedApps />
       <HermesLane />
       <McpServer admin={admin} onConnect={() => open({ sheet: "connect" })} />
-      <OAuthApps />
+      <OAuthApps onDisconnect={(id) => open({ disconnect: id })} />
       <AgentKeys
         admin={admin}
         onRotate={(id) => open({ rotate: id })}
@@ -69,6 +72,7 @@ export function Integrations() {
       <Reshape />
       {search.sheet === "connect" && admin ? <ConnectSheet onClose={close} /> : null}
       {search.rotate && admin ? <RotateKeySheet keyId={search.rotate} onClose={close} /> : null}
+      {search.disconnect ? <DisconnectSheet grantId={search.disconnect} onClose={close} /> : null}
       {search.revoke && admin ? <RevokeKeySheet keyId={search.revoke} onClose={close} /> : null}
     </>
   )
@@ -287,9 +291,8 @@ function McpServer({ admin, onConnect }: { admin: boolean; onConnect: () => void
             </dd>
             <dt>Or, with OAuth</dt>
             <dd>
-              <PlannedPill issue="HAL-3462" label="Proposal" /> An MCP client such as Claude or ChatGPT would
-              find Mailyard’s sign-in through the two <span className="mono">.well-known</span> documents,
-              register itself, and send you to a consent page. Today every agent uses an API key.
+              Give a client such as Claude or ChatGPT the endpoint and nothing else. It sends you to Mailyard
+              to choose what it may do and in which mailboxes, and no key is copied.
             </dd>
             <dt>Public keys</dt>
             <dd>
@@ -312,46 +315,6 @@ function McpServer({ admin, onConnect }: { admin: boolean; onConnect: () => void
           </div>
         </div>
       </div>
-    </section>
-  )
-}
-
-/** OAuth for MCP is a founder proposal (HAL-3462): explained, never shown with rows that don't exist. */
-function OAuthApps() {
-  return (
-    <section
-      className="panel"
-      data-endpoint="GET /v1/oauth/grants · DELETE /v1/oauth/grants/{id} (proposed, HAL-3462)"
-      aria-labelledby="h-oauth"
-    >
-      <header className="panel-head">
-        <h2 className="panel-title" id="h-oauth">
-          Apps connected with OAuth
-        </h2>
-        <div className="cluster">
-          <PlannedPill issue="HAL-3462" label="Proposal" />
-        </div>
-      </header>
-      <div className="panel-body">
-        <div className="callout callout-info" style={{ marginBottom: 12 }}>
-          <Icon name="info" />
-          <span>
-            <b>A proposal for the founder.</b> OAuth adds a new way to sign in, so it is designed first and
-            built only once it is approved. Until then no app can connect this way, so there is nothing to
-            list or revoke.
-          </span>
-        </div>
-        <Empty icon="shield" title="No apps connected with OAuth">
-          When an MCP client asks to use Mailyard, you’ll approve it on a consent page and it shows here, with
-          what it can do and a Revoke button.
-        </Empty>
-      </div>
-      <footer className="panel-foot">
-        <span>
-          Revoking will end the app’s tokens at once; its next call to <span className="mono">/mcp</span> gets{" "}
-          <span className="mono">401</span>. What it drafted or sent stays.
-        </span>
-      </footer>
     </section>
   )
 }

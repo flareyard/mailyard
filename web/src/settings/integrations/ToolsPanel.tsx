@@ -1,10 +1,9 @@
-/** Tools: built and planned (design: settings/integrations.html `#h-mcp-tools`), the MCP contract table. */
+/** The MCP tools (design: settings/integrations.html `#h-mcp-tools`), by the scope that unlocks them. */
 import { Fragment } from "react"
-import { BuiltPill, PlannedPill } from "../../ops/kit.tsx"
-import { PlannedTag } from "./common.tsx"
-import { PLANNED_TOOLS, type PlannedTool, TOOLS, type Tool } from "./logic.ts"
+import { BuiltPill } from "../../ops/kit.tsx"
+import { TOOLS, type Tool } from "./logic.ts"
 
-export function Effect({ effect }: { effect: Tool["effect"] | PlannedTool["effect"] }) {
+export function Effect({ effect }: { effect: Tool["effect"] }) {
   if (effect === "sends")
     return (
       <span className="pill pill-fail">
@@ -34,27 +33,28 @@ export function Effect({ effect }: { effect: Tool["effect"] | PlannedTool["effec
   )
 }
 
-const GROUPS = ["read", "send", "track"] as const
+const GROUPS = ["read", "send", "track", "admin"] as const
 
 export function ToolsPanel() {
   return (
     <section
       className="panel"
-      data-endpoint="POST /mcp → tools/list (built, HAL-3303, HAL-3459, HAL-3461) · more tools (planned, HAL-3463)"
+      data-endpoint="POST /mcp → tools/list (built, HAL-3303, HAL-3459, HAL-3461, HAL-3463)"
       aria-labelledby="h-mcp-tools"
     >
       <header className="panel-head">
         <h2 className="panel-title" id="h-mcp-tools">
-          Tools: built and planned
+          MCP tools
         </h2>
       </header>
       <div className="panel-body">
         <div className="spread" style={{ margin: "0 0 8px" }}>
-          <h3 className="t-h4">Built</h3>
+          <h3 className="t-h4">What an agent can do</h3>
           <span className="cluster">
             <BuiltPill issue="HAL-3303" />
             <BuiltPill issue="HAL-3459" />
             <BuiltPill issue="HAL-3461" />
+            <BuiltPill issue="HAL-3463" />
           </span>
         </div>
         <div className="table-wrap rtable-wrap">
@@ -109,60 +109,6 @@ export function ToolsPanel() {
               })}
             </tbody>
           </table>
-        </div>
-        <div className="tools-split">
-          <div className="spread" style={{ margin: "20px 0 8px", flexWrap: "wrap", gap: 8 }}>
-            <h3 className="t-h4">Planned</h3>
-            <span className="cluster">
-              <PlannedPill issue="HAL-3463" />
-            </span>
-          </div>
-          <div className="table-wrap rtable-wrap">
-            <table className="rtable">
-              <thead>
-                <tr>
-                  <th>Tool</th>
-                  <th>What it does</th>
-                  <th>Scope</th>
-                  <th>Effect</th>
-                  <th>Issue</th>
-                </tr>
-              </thead>
-              <tbody>
-                {PLANNED_TOOLS.map((t) => (
-                  <tr key={t.name} className="is-planned">
-                    <td className="is-head">
-                      {t.name.includes(" · ") ? (
-                        <span className="scope-tags">
-                          {t.name.split(" · ").map((n) => (
-                            <code key={n} className="mono">
-                              {n}
-                            </code>
-                          ))}
-                        </span>
-                      ) : (
-                        <code className="mono">{t.name}</code>
-                      )}
-                    </td>
-                    <td data-label="What it does">{t.what}</td>
-                    <td data-label="Scope">
-                      <span className="tag">{t.scope}</span>
-                    </td>
-                    <td data-label="Effect">
-                      <Effect effect={t.effect} />
-                    </td>
-                    <td className="is-aside">
-                      <PlannedTag issue={t.issue} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="hint" style={{ marginTop: 8 }}>
-            The campaign tools follow the send tools’ rule: without{" "}
-            <span className="mono">confirm: true</span> they say what would happen and change nothing.
-          </p>
         </div>
       </div>
       <footer className="panel-foot">
