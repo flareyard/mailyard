@@ -777,6 +777,8 @@ a.att:hover{background:var(--gray-100);border-color:var(--my-border-strong)}
 .feed .f-text a{color:var(--my-fg);font-weight:600;text-decoration:none}
 .feed .f-text a:hover{text-decoration:underline;text-underline-offset:3px}
 .feed time{font:var(--text-label-12);color:var(--my-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+/* Very narrow (a phone zoomed in): the time goes under the text instead of squeezing it. */
+@media (max-width:340px){.feed li{grid-template-columns:28px minmax(0,1fr)}.feed time{grid-column:2}}
 
 /* ───────── 16. Auth ───────── */
 .auth{min-height:100vh;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);background:var(--background-100)}
