@@ -152,9 +152,11 @@ function measure() {
   for (const el of document.querySelectorAll(tapSel)) {
     if (!visible(el)) continue;
     if (el.closest("p, li > span, .prose")) continue; // inline links in running text
-    // A hint is running text too, unless the link is all there is to it.
-    const hint = el.matches("a") && el.closest(".hint");
-    if (hint && hint.textContent.trim() !== el.textContent.trim()) continue;
+    // An inline link with words beside it is running text in any tag (WCAG 2.2 2.5.8, "Inline").
+    if (el.matches("a") && getComputedStyle(el).display === "inline") {
+      const beside = [...el.parentElement.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("");
+      if (/\p{L}{2,}/u.test(beside)) continue;
+    }
     // Exempt by design (touch.css says why): the study calendar's day squares, a dense data grid.
     if (el.closest(".hm-grid")) continue;
     // A label beside its own full-size field: the field is the target (tapping the label only focuses it).
