@@ -1,5 +1,5 @@
 /**
- * The typed API client. Types come from the live OpenAPI (`bun run api:types` → schema.d.ts), so an API change
+ * The typed API client. Types come from this repo's OpenAPI (`bun run api:types` → schema.d.ts), so an API change
  * shows up here as a type error.
  *
  * Auth is the session cookie (`__Host-mailyard_session`, HttpOnly, set by POST /v1/session). The UI never

@@ -27,9 +27,9 @@ Before extending Mailyard at one of these points, read the skill's `SKILL.md` an
 
 ## Web app
 
-`web/` is the browser app (HAL-3307): React 19, Vite, TanStack Router and Query, typed from the live OpenAPI. It is its own bun package (`cd web && bun install`) and is served by this Worker as Static Assets (`wrangler.jsonc` `assets`). Read `web/README.md` before changing it.
+`web/` is the browser app (HAL-3307): React 19, Vite, TanStack Router and Query, typed from this repo's OpenAPI. It is its own bun package (`cd web && bun install`) and is served by this Worker as Static Assets (`wrangler.jsonc` `assets`). Read `web/README.md` before changing it.
 - A new top-level path the Worker answers (like `/t/*` or `/u/*`) must be added to `assets.run_worker_first`, or the app's SPA fallback swallows it.
-- After an API change, run `cd web && bun run api:types`; the typecheck then lists the screens to update.
+- After an API change, run `cd web && bun run api:types`, which reads `src/http/Api.ts` and needs no server; the typecheck then lists the screens to update.
 - UI changes pass `bun run check:ui` (the responsive audit) before the PR.
 
 ## Repo rules
