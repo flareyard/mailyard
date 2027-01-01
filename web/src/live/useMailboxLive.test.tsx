@@ -85,3 +85,14 @@ it("shows the folders' own error, not half an answer, when they fail after a fra
   await waitFor(() => expect(out()).toBe("error"))
   expect(qc.getQueryData(key)).toBeUndefined()
 })
+
+it("moves the scheduled count with the drafts, when a frame carries it", async () => {
+  await act(async () => answer.resolve({ ...body, views: { scheduled: 1, starred: 2 } } as unknown as Body))
+  await waitFor(() => expect(out()).toBe("1 smart, 1 unread"))
+  await act(async () =>
+    FakeSocket.last?.onmessage?.({
+      data: JSON.stringify({ type: "drafts.changed", counts: count(1), scheduled: 0 }),
+    }),
+  )
+  expect(qc.getQueryData<{ views: unknown }>(key)?.views).toEqual({ scheduled: 0, starred: 2 })
+})

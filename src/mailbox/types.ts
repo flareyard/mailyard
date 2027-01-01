@@ -266,8 +266,16 @@ export type MailboxEvent =
       readonly type: "drafts.changed"
       readonly drafts: ReadonlyArray<Draft>
       readonly removedDraftIds: ReadonlyArray<string>
+      readonly counts: ReadonlyArray<FolderCount>
+      /** How many drafts are scheduled, as in `views.scheduled`. */
+      readonly scheduled: number
     }
-  | { readonly type: "draft.due"; readonly draft: Draft }
+  | {
+      readonly type: "draft.due"
+      readonly draft: Draft
+      readonly counts: ReadonlyArray<FolderCount>
+      readonly scheduled: number
+    }
   /** A sent message's per-recipient delivery moved (HAL-3408): who got it, who's deferred, who bounced. */
   | {
       readonly type: "delivery.changed"

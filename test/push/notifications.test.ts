@@ -1,7 +1,12 @@
 import { env } from "cloudflare:workers"
+import * as Effect from "effect/Effect"
+import * as Layer from "effect/Layer"
 import { afterEach, describe, expect, it } from "vitest"
+import { Bindings } from "../../src/Bindings.ts"
+import { SecretBox } from "../../src/domain/webhooks.ts"
+import { notifyAlertPush, resetVapidCache } from "../../src/push/notifications.ts"
 import { fromB64url } from "../../src/push/webPush.ts"
-import { handleEmail } from "../../src/workers/inbound.ts"
+import { handleEmail, runtimeFor } from "../../src/workers/inbound.ts"
 import { goodDomain, installDohFixture, setDns } from "../dns.ts"
 import { ADMIN, call, createKey, json } from "../helpers.ts"
 import { decrypt, subscriber } from "./subscriber.ts"
@@ -181,6 +186,20 @@ describe("Web Push (HAL-3369)", () => {
       title: "Assigned to you",
       body: "Unassigned question",
       threadId: thread?.id,
+      // The app's own address for a conversation (web/src/routes/_app/mail/$mailboxId/threads.$threadId.tsx).
+      url: `/mail/${box.id}/threads/${thread?.id}`,
+    })
+  })
+
+  it("sends an alert's notification to the alerts drawer", async () => {
+    const { endpoint } = await subscribe(ADMIN)
+    await runtimeFor(env).runPromise(
+      notifyAlertPush({ key: "test", severity: "critical", title: "Bounces are rising" }),
+    )
+    expect((await notifications()).find((n) => n.endpoint === endpoint)).toMatchObject({
+      type: "alert",
+      body: "Bounces are rising",
+      url: "/?alerts=open",
     })
   })
 
@@ -199,6 +218,9 @@ describe("Web Push (HAL-3369)", () => {
       expect.objectContaining({ id: a.id, service: "push.test", device: "Test browser" }),
     ])
     status = 410
+    await env.DB.prepare("update push_subscriptions set created_at = ? where id = ?")
+      .bind(Date.now() - 3_600_000, a.id)
+      .run()
     expect(await json(await call("/v1/push/test", { method: "POST", key: mine.key }))).toMatchObject({
       gone: 1,
     })
@@ -215,5 +237,60 @@ describe("Web Push (HAL-3369)", () => {
         })
       ).status,
     ).toBe(400)
+  })
+
+  it("tries a brand-new subscription again when the push service doesn't know it yet", async () => {
+    const reader = await createKey("secret", ["read"])
+    const { id, endpoint } = await subscribe(reader.key)
+    status = 410
+    const sending = call("/v1/push/test", { method: "POST", key: reader.key })
+    await expect.poll(() => received.filter((r) => r.endpoint === endpoint).length, { timeout: 5000 }).toBe(1)
+    status = 201
+    expect(await json(await sending)).toEqual({ sent: 1, failed: 0, gone: 0 })
+    // Still unknown after that: a failure to count, not a reason to forget it.
+    status = 410
+    expect(await json(await call("/v1/push/test", { method: "POST", key: reader.key }))).toEqual({
+      sent: 0,
+      failed: 1,
+      gone: 0,
+    })
+    expect(
+      (await json<{ subscriptions: unknown[] }>(await call("/v1/push/subscriptions", { key: reader.key })))
+        .subscriptions,
+    ).toEqual([expect.objectContaining({ id })])
+  }, 30_000)
+
+  it("makes new keys when the stored ones were sealed with a signing key that's gone", async () => {
+    const reader = await createKey("secret", ["read"])
+    await subscribe(reader.key)
+    const before = (await json<{ publicKey: string }>(await admin("/v1/push/vapid-key"))).publicKey
+    // As a reinstall onto kept data leaves it: the row is there, its private half unreadable.
+    const other = await SecretBox.pipe(
+      Effect.flatMap((box) => box.seal("{}")),
+      Effect.provide(
+        SecretBox.layer.pipe(
+          Layer.provide(Layer.succeed(Bindings, { ...env, WEBHOOK_SIGNING_KEY: "older" })),
+        ),
+      ),
+      Effect.runPromise,
+    )
+    await env.DB.prepare("update settings set value = ? where key = 'vapid'")
+      .bind(JSON.stringify({ publicKey: before, sealedPrivate: other }))
+      .run()
+    resetVapidCache()
+    const after = await admin("/v1/push/vapid-key")
+    expect(after.status).toBe(200)
+    const { publicKey } = await json<{ publicKey: string }>(after)
+    expect(publicKey).not.toBe(before)
+    resetVapidCache()
+    expect((await json<{ publicKey: string }>(await admin("/v1/push/vapid-key"))).publicKey).toBe(publicKey)
+    // Subscriptions made for the old key would only be refused.
+    expect(
+      (await json<{ subscriptions: unknown[] }>(await call("/v1/push/subscriptions", { key: reader.key })))
+        .subscriptions,
+    ).toEqual([])
+    const { endpoint } = await subscribe(reader.key)
+    await call("/v1/push/test", { method: "POST", key: reader.key })
+    expect((await notifications()).find((n) => n.endpoint === endpoint)).toMatchObject({ type: "test" })
   })
 })

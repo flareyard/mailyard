@@ -600,7 +600,7 @@ export class MailboxStore {
     return {
       starred: n("SELECT count(*) AS n FROM threads WHERE starred = 1"),
       assignedToMe: assignee ? n("SELECT count(*) AS n FROM threads WHERE assignee = ?", assignee) : 0,
-      scheduled: n("SELECT count(*) AS n FROM drafts WHERE status = 'scheduled'"),
+      scheduled: this.scheduledCount(),
       all: { threads: Number(all?.threads ?? 0), unreadThreads: Number(all?.unread ?? 0) },
     }
   }
@@ -961,7 +961,25 @@ export class MailboxStore {
     return { thread: this.toThread(row), messages, drafts, notes: this.notes(id) }
   }
 
-  /** Threads and unread threads per folder, plus the number of drafts. */
+  private scheduledCount(): number {
+    return this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM drafts WHERE status = 'scheduled'").one().n
+  }
+
+  /** Drafts written, moved or gone, with the counts that follow, so no badge waits for another event. */
+  private draftsChanged(drafts: ReadonlyArray<Draft>, removedDraftIds: ReadonlyArray<string> = []) {
+    return {
+      type: "drafts.changed",
+      drafts,
+      removedDraftIds,
+      counts: this.folderCounts(),
+      scheduled: this.scheduledCount(),
+    } satisfies MailboxEvent
+  }
+
+  /**
+   * Threads and unread threads per folder, plus the number of drafts. A scheduled draft counts under
+   * Scheduled (`views`), not here, as the app lists them.
+   */
   folderCounts(): Array<FolderCount> {
     // Kept on write by syncFolders: one row per folder, whatever the mailbox's size (HAL-3394).
     const rows = new Map(
@@ -975,7 +993,9 @@ export class MailboxStore {
       threads: Number(rows.get(folder)?.threads ?? 0),
       unreadThreads: Number(rows.get(folder)?.unread ?? 0),
     }))
-    const drafts = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM drafts").one().n
+    const drafts = this.sql
+      .exec<{ n: number }>("SELECT count(*) AS n FROM drafts WHERE status <> 'scheduled'")
+      .one().n
     counts.push({ folder: "drafts", threads: drafts, unreadThreads: 0 })
     return counts
   }
@@ -1796,7 +1816,12 @@ export class MailboxStore {
           )
           const draft = this.draft(target)
           if (draft?.status === "due") {
-            events.push({ type: "draft.due", draft })
+            events.push({
+              type: "draft.due",
+              draft,
+              counts: this.folderCounts(),
+              scheduled: this.scheduledCount(),
+            })
             dueDrafts.push(draft.id)
             this.watchHandoff(draft.id)
           }
@@ -1928,7 +1953,7 @@ export class MailboxStore {
       const draft = this.draft(id) as Draft
       return {
         draft,
-        events: [{ type: "drafts.changed", drafts: [draft], removedDraftIds: [] } as MailboxEvent],
+        events: [this.draftsChanged([draft])],
       }
     })
   }
@@ -1971,7 +1996,7 @@ export class MailboxStore {
       const updated = this.draft(id) as Draft
       return {
         draft: updated,
-        events: [{ type: "drafts.changed", drafts: [updated], removedDraftIds: [] } as MailboxEvent],
+        events: [this.draftsChanged([updated])],
       }
     })
   }
@@ -1990,7 +2015,7 @@ export class MailboxStore {
       const updated = this.draft(id) as Draft
       return {
         draft: updated,
-        events: [{ type: "drafts.changed", drafts: [updated], removedDraftIds: [] } as MailboxEvent],
+        events: [this.draftsChanged([updated])],
       }
     })
   }
@@ -2004,7 +2029,7 @@ export class MailboxStore {
       this.sql.exec("DELETE FROM schedule WHERE kind IN ('send', 'handoff') AND target = ?", id)
       return {
         blobKeys: draft.attachments.map((a) => a.key),
-        events: [{ type: "drafts.changed", drafts: [], removedDraftIds: [id] } as MailboxEvent],
+        events: [this.draftsChanged([], [id])],
       }
     })
   }
@@ -2066,7 +2091,7 @@ export class MailboxStore {
         id,
         at,
       )
-      return { requeued: true, events: [] as Array<MailboxEvent> }
+      return { requeued: true, events: [this.draftsChanged([this.draft(id) as Draft])] }
     })
   }
 
@@ -2102,7 +2127,7 @@ export class MailboxStore {
       id,
     )
     this.sql.exec("DELETE FROM schedule WHERE kind IN ('send', 'handoff') AND target = ?", id)
-    return { type: "drafts.changed", drafts: [this.draft(id) as Draft], removedDraftIds: [] }
+    return this.draftsChanged([this.draft(id) as Draft])
   }
 
   /** Whether an R2 attachment key belongs to a message in this mailbox, so a draft may reuse it. */

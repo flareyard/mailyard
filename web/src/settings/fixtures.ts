@@ -9,6 +9,7 @@
  *   rules       empty · error
  *   gmail-mode  done · fail
  *   sessions    error
+ *   notifications  empty · error
  *   members     owner · admin (the signed-in person) · error
  *   brand       default · refused · logo-uploaded
  *   tracking    check-failed · check-never · privacy-invalid
@@ -36,6 +37,7 @@ const MY_PAGES = [
   "/settings/rules",
   "/settings/gmail-mode",
   "/settings/sessions",
+  "/settings/notifications",
   "/settings/members",
   "/settings/brand",
   "/settings/tracking",
@@ -317,6 +319,30 @@ type Apply = Json<"/v1/mailboxes/{id}/rules/{ruleId}/apply", "post">
 // ── Sessions ────────────────────────────────────────────────────────────────────────────────────────────────
 
 type Sessions = Json<"/v1/sessions", "get">
+const pushSubscriptions = (): Json<"/v1/push/subscriptions", "get"> => ({
+  subscriptions: [
+    {
+      id: "psh_01JAPHONE",
+      device: "Safari on iPhone",
+      service: "web.push.apple.com",
+      createdAt: T - 6 * DAY,
+      lastSentAt: T - 3_600_000,
+    },
+    {
+      id: "psh_01JALAPTOP",
+      device: "Firefox on Linux",
+      service: "updates.push.services.mozilla.com",
+      createdAt: T - 2 * DAY,
+      lastSentAt: null,
+    },
+  ],
+})
+const PUSH_PREFERENCES: Json<"/v1/push/preferences", "get"> = {
+  mailboxes: [{ mailboxId: "mbx_support", notify: "assigned" }],
+  alerts: true,
+  hideContent: false,
+}
+
 const sessions = (): Sessions => {
   const now = Date.now()
   const key = (
@@ -841,6 +867,27 @@ export const SETTINGS_OVERRIDES: readonly Override[] = [
   },
   { method: "DELETE", path: mine(/^\/v1\/sessions$/), answer: () => ok({ ended: 2 }) },
   { method: "DELETE", path: mine(/^\/v1\/sessions\/([^/]+)$/), answer: () => ok(null, 204) },
+  // Notifications
+  {
+    method: "GET",
+    path: mine(/^\/v1\/push\/subscriptions$/),
+    answer: () =>
+      fx() === "error"
+        ? refusal(500, "InternalError", "Internal error")
+        : ok(fx() === "empty" ? { subscriptions: [] } : pushSubscriptions()),
+  },
+  {
+    method: "DELETE",
+    path: mine(/^\/v1\/push\/subscriptions\/([^/]+)$/),
+    answer: ([, id = ""]) => ok({ deleted: id }),
+  },
+  {
+    method: "GET",
+    path: mine(/^\/v1\/push\/preferences$/),
+    answer: () => (fx() === "error" ? refusal(500, "InternalError", "Internal error") : ok(PUSH_PREFERENCES)),
+  },
+  { method: "PUT", path: mine(/^\/v1\/push\/preferences$/), answer: (_, body) => ok(body) },
+  { method: "POST", path: mine(/^\/v1\/push\/test$/), answer: () => ok({ sent: 2, failed: 0, gone: 0 }) },
   // Members and invites
   {
     method: "GET",

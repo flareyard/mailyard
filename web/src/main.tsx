@@ -8,6 +8,7 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { ApiError } from "./api/client.ts"
 import { parseSearch, stringifySearch } from "./audience/kit/search.ts"
+import { onNotificationOpen } from "./notifications/browser.ts"
 import { routeTree } from "./routeTree.gen.ts"
 import { RouteError } from "./ui/RouteError.tsx"
 
@@ -41,6 +42,8 @@ declare module "@tanstack/react-router" {
     title?: string
   }
 }
+
+onNotificationOpen((path) => router.navigate({ href: path }))
 
 const root = document.getElementById("root")
 if (!root) throw new Error("index.html has no #root")

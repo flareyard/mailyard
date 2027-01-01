@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import {
   activityKind,
@@ -22,19 +23,26 @@ import {
   normaliseDomain,
   readRefs,
   suggestLocal,
+  TOOLS,
   toLimits,
   toolsFor,
   waitCurl,
 } from "./logic.ts"
 
 describe("tools by scope", () => {
+  it("lists the MCP server's own tools, each under the scope it asks for", () => {
+    const server = readFileSync(new URL("../../../../src/mcp/tools.ts", import.meta.url), "utf8")
+    const real = [...server.matchAll(/^ {4}name: "([a-z_]+)",[\s\S]*?^ {4}scope: "([a-z]+)",/gm)]
+    expect(real.length).toBeGreaterThan(20)
+    expect(TOOLS.map((t) => `${t.name} ${t.scope}`).sort()).toEqual(real.map((m) => `${m[1]} ${m[2]}`).sort())
+  })
   it("unlocks the read tools, the send tools and track", () => {
-    expect(toolsFor(["read"]).map((t) => t.name)).toHaveLength(13)
-    expect(toolsFor(["read", "send"])).toHaveLength(17)
+    expect(toolsFor(["read"]).map((t) => t.name)).toHaveLength(19)
+    expect(toolsFor(["read", "send"])).toHaveLength(23)
     expect(toolsFor(["track"]).map((t) => t.name)).toEqual(["track_event"])
   })
   it("gives admin every built tool", () => {
-    expect(toolsFor(["admin"])).toHaveLength(18)
+    expect(toolsFor(["admin"])).toHaveLength(TOOLS.length)
   })
 })
 

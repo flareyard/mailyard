@@ -5,7 +5,7 @@
  * section locks for roles that can't open it.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Domain } from "./logic.ts"
@@ -93,8 +93,6 @@ function wrap(ui: ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>)
 }
-const flush = () => act(async () => new Promise((r) => setTimeout(r, 20)))
-
 describe("turning sending off", () => {
   it("stays off until the domain is typed exactly, then PATCHes sending: false", async () => {
     reply = () => ({ status: 200, body: { ...domain, sending: false } })
@@ -103,16 +101,14 @@ describe("turning sending off", () => {
     const go = screen.getByRole("button", { name: "Turn off sending" })
     expect(go.getAttribute("aria-disabled")).toBe("true")
     fireEvent.click(go)
-    await flush()
     expect(calls).toHaveLength(0)
     fireEvent.change(screen.getByLabelText(/to turn sending off/), { target: { value: "coursified.ap" } })
     expect(go.getAttribute("aria-disabled")).toBe("true")
     fireEvent.change(screen.getByLabelText(/to turn sending off/), { target: { value: "coursified.app" } })
     expect(go.getAttribute("aria-disabled")).toBe("false")
     fireEvent.click(go)
-    await flush()
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(calls).toEqual([{ method: "PATCH", path: "/v1/domains/dom_01", body: { sending: false } }])
-    expect(onClose).toHaveBeenCalled()
   })
   it("closes on Escape without writing", async () => {
     reply = () => ({ status: 200, body: domain })
@@ -136,8 +132,7 @@ describe("fix records", () => {
   ])("explains a 409 %s", async (reason, title) => {
     reply = refuse(reason)
     wrap(<FixSheet domain={domain} onClose={() => {}} />)
-    await flush()
-    expect(screen.getByRole("heading", { name: title })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: title })).toBeTruthy()
     expect(calls.filter((c) => c.path === "/v1/domains/dom_01/fix")).toHaveLength(1)
   })
   it("lists done, failed and by-hand actions", async () => {
@@ -152,8 +147,7 @@ describe("fix records", () => {
       },
     })
     wrap(<FixSheet domain={domain} onClose={() => {}} />)
-    await flush()
-    expect(screen.getByText("Turn Email Routing back on")).toBeTruthy()
+    expect(await screen.findByText("Turn Email Routing back on")).toBeTruthy()
     expect(screen.getByText("Set by hand: DMARC")).toBeTruthy()
     expect(screen.getByText("v=DMARC1; p=reject")).toBeTruthy()
     expect(screen.getByText("v=DMARC1; p=none")).toBeTruthy()
@@ -184,29 +178,27 @@ describe("adding a domain", () => {
           }
         : { status: 200, body: { ...domain, id: "dom_new", name: "hallelx.dev" } }
     wrap(<AddDomainSheet onClose={() => {}} />)
-    await flush()
-    fireEvent.click(screen.getByRole("radio"))
+    fireEvent.click(await screen.findByRole("radio"))
     const receiving = screen.getByLabelText("Receiving mail (routing)") as HTMLInputElement
     expect(receiving.checked).toBe(false)
     expect(screen.getByText(/already receives mail elsewhere/)).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: /Add domain/ }))
-    await flush()
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith({ to: "/domains/$id", params: { id: "dom_new" } }),
+    )
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
       name: "hallelx.dev",
       receiving: false,
       sending: true,
       zoneId: "z1",
     })
-    expect(navigate).toHaveBeenCalledWith({ to: "/domains/$id", params: { id: "dom_new" } })
   })
   it("refuses a name that isn't a domain before any request", async () => {
     reply = () => ({ status: 200, body: { connected: false, candidates: [] } })
     wrap(<AddDomainSheet onClose={() => {}} />)
-    await flush()
-    fireEvent.change(screen.getByLabelText("Type your domain"), { target: { value: "not a domain" } })
+    fireEvent.change(await screen.findByLabelText("Type your domain"), { target: { value: "not a domain" } })
     fireEvent.click(screen.getByRole("button", { name: /Add domain/ }))
-    await flush()
-    expect(screen.getByRole("alert").textContent).toMatch(/isn’t a domain name/)
+    expect((await screen.findByRole("alert")).textContent).toMatch(/isn’t a domain name/)
     expect(calls.some((c) => c.method === "POST")).toBe(false)
   })
 })
@@ -231,8 +223,7 @@ describe("the section gate", () => {
         <p>inside</p>
       </DomainsGate>,
     )
-    await flush()
-    expect(screen.getByText("Domains isn’t part of the sender role")).toBeTruthy()
+    expect(await screen.findByText("Domains isn’t part of the sender role")).toBeTruthy()
     expect(screen.queryByText("inside")).toBeNull()
   })
   it("opens for an admin key", async () => {
@@ -242,7 +233,6 @@ describe("the section gate", () => {
         <p>inside</p>
       </DomainsGate>,
     )
-    await flush()
-    expect(screen.getByText("inside")).toBeTruthy()
+    expect(await screen.findByText("inside")).toBeTruthy()
   })
 })

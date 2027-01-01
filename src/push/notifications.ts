@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import * as Schema from "effect/Schema"
 import { Bindings } from "../Bindings.ts"
 import {
@@ -36,24 +37,45 @@ export class PushNotFound extends Schema.TaggedError<PushNotFound>()("PushNotFou
 const VAPID_KEY = "vapid"
 /** A subscription that fails this many times running is dropped; one the push service says is gone, at once. */
 const MAX_FAILURES = 10
+/**
+ * Google sometimes answers "gone" for an address it gave out a second or two before (1 in 3 tries,
+ * 2027-01-01). Until a subscription is this old, "gone" means "not yet": it's tried again after each of
+ * these waits, and then counts as a failure rather than dropping it.
+ */
+const NEW_FOR_MS = 5 * 60_000
+const NEW_RETRIES = ["2 seconds", "4 seconds"] as const
 
 type Vapid = { readonly publicKey: string; readonly sealedPrivate: string }
 let cachedVapid: { publicKey: string; privateJwk: JsonWebKey } | null = null
 
-/** The VAPID keys, made and stored the first time they're needed. */
+/**
+ * The VAPID keys, made and stored the first time they're needed. A pair sealed with a signing key this
+ * Mailyard no longer has (a reinstall onto kept data makes new ones) can't be opened again, so a new pair
+ * takes its place. Every subscription was made for the old one and would only be refused, so they go too,
+ * and each browser shows as off until it's turned on again.
+ */
 export const vapidKeys = Effect.fn("push.vapidKeys")(function* () {
   if (cachedVapid) return cachedVapid
   const database = yield* Database
   const box = yield* SecretBox
-  const read = () =>
-    database.query("push.vapid", (db) => db.select().from(settings).where(eq(settings.key, VAPID_KEY)).get())
-  let row = yield* read()
-  if (!row) {
+  const read = database.query("push.vapid", (db) =>
+    db.select().from(settings).where(eq(settings.key, VAPID_KEY)).get(),
+  )
+  const make = Effect.gen(function* () {
     const keys = yield* Effect.promise(() => generateVapidKeys())
     const value: Vapid = {
       publicKey: keys.publicKey,
       sealedPrivate: yield* box.seal(JSON.stringify(keys.privateJwk)),
     }
+    return value
+  })
+  const open = (value: Vapid) =>
+    box
+      .open(value.sealedPrivate)
+      .pipe(Effect.map((jwk) => ({ publicKey: value.publicKey, privateJwk: JSON.parse(jwk) as JsonWebKey })))
+  let row = yield* read
+  if (!row) {
+    const value = yield* make
     // Two isolates making keys at once: the first stored wins, and both read it back.
     yield* database.query("push.vapidStore", (db) =>
       db
@@ -62,13 +84,35 @@ export const vapidKeys = Effect.fn("push.vapidKeys")(function* () {
         .onConflictDoNothing()
         .run(),
     )
-    row = yield* read()
+    row = yield* read
   }
-  const value = row?.value as Vapid
-  cachedVapid = {
-    publicKey: value.publicKey,
-    privateJwk: JSON.parse(yield* box.open(value.sealedPrivate)) as JsonWebKey,
+  const stored = row
+  if (!stored) return yield* Effect.die(new Error("The VAPID keys weren't stored"))
+  const opened = yield* Effect.exit(open(stored.value as Vapid))
+  if (Exit.isSuccess(opened)) {
+    cachedVapid = opened.value
+    return cachedVapid
   }
+  // Sealing first: with no signing key at all this fails here, and nothing is replaced.
+  const value = yield* make
+  yield* Effect.logWarning("push: the stored VAPID keys can't be opened, making new ones")
+  // Only over the pair that was read, so two isolates replace it once.
+  yield* database.query("push.vapidReplace", (db) =>
+    db.batch([
+      db
+        .delete(pushSubscriptions)
+        .where(
+          sql`exists (select 1 from ${settings} where ${settings.key} = ${VAPID_KEY} and ${settings.value} = ${JSON.stringify(stored.value)})`,
+        ),
+      db
+        .update(settings)
+        .set({ value, updatedAt: Date.now() })
+        .where(and(eq(settings.key, VAPID_KEY), eq(settings.value, stored.value))),
+    ]),
+  )
+  const now = yield* read
+  if (!now) return yield* Effect.die(new Error("The VAPID keys weren't stored"))
+  cachedVapid = yield* open(now.value as Vapid)
   return cachedVapid
 })
 
@@ -293,7 +337,7 @@ const deliver = (
         Effect.gen(function* () {
           const payload = yield* payloadFor(s.owner)
           if (!payload) return
-          const result = yield* Effect.promise(() =>
+          const send = Effect.promise(() =>
             sendWebPush({
               subscription: { endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth },
               payload,
@@ -302,6 +346,14 @@ const deliver = (
               urgency: payload.type === "alert" ? "high" : "normal",
             }),
           )
+          const isNew = Date.now() - s.createdAt < NEW_FOR_MS
+          let result = yield* send
+          for (const wait of isNew ? NEW_RETRIES : []) {
+            if (result.outcome !== "gone") break
+            yield* Effect.sleep(wait)
+            result = yield* send
+          }
+          if (isNew && result.outcome === "gone") result = { outcome: "failed", status: result.status }
           counts[result.outcome === "sent" ? "sent" : result.outcome === "gone" ? "gone" : "failed"] += 1
           if (result.outcome === "sent")
             yield* database.query("push.sent", (db) =>
@@ -353,7 +405,7 @@ const preferencesFor = (owners: ReadonlyArray<string>) =>
   })
 
 const threadUrl = (mailboxId: string, threadId: string) =>
-  `/mail/${encodeURIComponent(mailboxId)}/${encodeURIComponent(threadId)}`
+  `/mail/${encodeURIComponent(mailboxId)}/threads/${encodeURIComponent(threadId)}`
 
 /**
  * New mail filed in a mailbox: everyone subscribed who reads it and wants it (all; or assigned, when
@@ -466,7 +518,8 @@ export const notifyAlertPush = (input: {
           title: input.severity === "critical" ? "Critical alert" : "Alert",
           body: input.title,
           tag: `alert-${input.key}`,
-          url: "/alerts",
+          // The alerts drawer opens over the Overview; it has no page of its own.
+          url: "/?alerts=open",
         }),
     )
   }).pipe(Effect.catchCause((cause) => Effect.logWarning("push: could not notify an alert", cause)))

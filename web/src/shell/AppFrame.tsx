@@ -14,6 +14,7 @@ import { foldersKey, useMailboxLive } from "../live/useMailboxLive.ts"
 import { agentFor } from "../mail/logic.ts"
 import { agentsQuery } from "../mail/queries.ts"
 import { AgentBadge } from "../mail/ui.tsx"
+import { keepOnlyFor, ownerOf } from "../notifications/browser.ts"
 import { Icon } from "../ui/icons.tsx"
 import { Wordmark } from "../ui/Wordmark.tsx"
 import { AlertsBell, AlertsDrawer } from "./AlertsDrawer.tsx"
@@ -54,6 +55,25 @@ export function AppFrame({
   const [palette, setPalette] = useState(false)
   const [alerts, setAlerts] = useState(false)
   const navigate = useNavigate()
+
+  // `?alerts=open` opens the drawer: where an alert's notification leads.
+  const asked = useRouterState({
+    select: (s) => (s.location.search as Record<string, unknown>).alerts === "open",
+  })
+  useEffect(() => {
+    if (!asked) return
+    setAlerts(true)
+    navigate({
+      to: ".",
+      search: ((s: Record<string, unknown>) => ({ ...s, alerts: undefined })) as never,
+      replace: true,
+    })
+  }, [asked, navigate])
+
+  const owner = me.data ? ownerOf(me.data) : null
+  useEffect(() => {
+    if (owner) keepOnlyFor(owner).catch(() => undefined)
+  }, [owner])
 
   const toggleSidebar = useCallback(() => {
     setSidebar((s) => {
@@ -453,6 +473,10 @@ function MeMenu({ me }: { me: Me | undefined }) {
           <Link className="menu-item" role="menuitem" to="/settings">
             <Icon name="settings" />
             <span className="grow">Settings</span>
+          </Link>
+          <Link className="menu-item" role="menuitem" to="/settings/notifications">
+            <Icon name="bell" />
+            <span className="grow">Notifications</span>
           </Link>
           <a className="menu-item" role="menuitem" href="/docs">
             <Icon name="file" />

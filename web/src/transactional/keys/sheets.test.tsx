@@ -17,7 +17,7 @@ type Call = { method: string; path: string; body: unknown }
 const calls: Call[] = []
 let handler: (c: Call) => Response = () => Response.json({})
 
-beforeAll(() => {
+beforeAll(async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -28,7 +28,11 @@ beforeAll(() => {
       return handler(c)
     }),
   )
-})
+  // Loaded here, after the stub: the first import compiles the screens, which on a busy machine can take
+  // longer than one test is given.
+  await import("./KeySheets.tsx")
+  await import("../webhooks/WebhookSheets.tsx")
+}, 60_000)
 beforeEach(() => {
   calls.length = 0
 })

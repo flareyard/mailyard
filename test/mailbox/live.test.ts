@@ -158,8 +158,28 @@ describe("GET /v1/mailboxes/{id}/live", () => {
     })
     await stub.createLabel({ name: "Live" })
     expect(await client.next()).toMatchObject({ type: "labels.changed", labels: [{ name: "Live" }] })
-    await stub.saveDraft({ subject: "Draft" })
-    expect(await client.next()).toMatchObject({ type: "drafts.changed", drafts: [{ subject: "Draft" }] })
+    const { draft } = await stub.saveDraft({
+      subject: "Draft",
+      to: [{ name: null, address: "x@example.org" }],
+    })
+    // Each frame about drafts says how many there are now, so no badge waits for another event.
+    const drafts = (threads: number) =>
+      expect.arrayContaining([{ folder: "drafts", threads, unreadThreads: 0 }])
+    expect(await client.next()).toMatchObject({
+      type: "drafts.changed",
+      drafts: [{ subject: "Draft" }],
+      counts: drafts(1),
+      scheduled: 0,
+    })
+    await stub.scheduleDraft(draft.id, { inMs: 60_000 })
+    expect(await client.next()).toMatchObject({ type: "drafts.changed", counts: drafts(0), scheduled: 1 })
+    await stub.deleteDraft(draft.id)
+    expect(await client.next()).toMatchObject({
+      type: "drafts.changed",
+      removedDraftIds: [draft.id],
+      counts: drafts(0),
+      scheduled: 0,
+    })
     client.socket.close(1000, "done")
   })
 

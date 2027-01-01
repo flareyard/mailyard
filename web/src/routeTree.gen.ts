@@ -60,6 +60,7 @@ import { Route as AppSettingsGmailModeRouteImport } from './routes/_app/settings
 import { Route as AppSettingsInboundRouteImport } from './routes/_app/settings/inbound'
 import { Route as AppSettingsMailboxesRouteImport } from './routes/_app/settings/mailboxes'
 import { Route as AppSettingsMembersRouteImport } from './routes/_app/settings/members'
+import { Route as AppSettingsNotificationsRouteImport } from './routes/_app/settings/notifications'
 import { Route as AppSettingsRulesRouteImport } from './routes/_app/settings/rules'
 import { Route as AppSettingsSendingRouteImport } from './routes/_app/settings/sending'
 import { Route as AppSettingsSessionsRouteImport } from './routes/_app/settings/sessions'
@@ -366,6 +367,12 @@ const AppSettingsMembersRoute = AppSettingsMembersRouteImport.update({
   path: '/members',
   getParentRoute: () => AppSettingsRoute,
 } as any)
+const AppSettingsNotificationsRoute =
+  AppSettingsNotificationsRouteImport.update({
+    id: '/notifications',
+    path: '/notifications',
+    getParentRoute: () => AppSettingsRoute,
+  } as any)
 const AppSettingsRulesRoute = AppSettingsRulesRouteImport.update({
   id: '/rules',
   path: '/rules',
@@ -692,6 +699,7 @@ export interface FileRoutesByFullPath {
   '/settings/inbound': typeof AppSettingsInboundRoute
   '/settings/mailboxes': typeof AppSettingsMailboxesRoute
   '/settings/members': typeof AppSettingsMembersRoute
+  '/settings/notifications': typeof AppSettingsNotificationsRoute
   '/settings/rules': typeof AppSettingsRulesRoute
   '/settings/sending': typeof AppSettingsSendingRoute
   '/settings/sessions': typeof AppSettingsSessionsRoute
@@ -783,6 +791,7 @@ export interface FileRoutesByTo {
   '/settings/inbound': typeof AppSettingsInboundRoute
   '/settings/mailboxes': typeof AppSettingsMailboxesRoute
   '/settings/members': typeof AppSettingsMembersRoute
+  '/settings/notifications': typeof AppSettingsNotificationsRoute
   '/settings/rules': typeof AppSettingsRulesRoute
   '/settings/sending': typeof AppSettingsSendingRoute
   '/settings/sessions': typeof AppSettingsSessionsRoute
@@ -887,6 +896,7 @@ export interface FileRoutesById {
   '/_app/settings/inbound': typeof AppSettingsInboundRoute
   '/_app/settings/mailboxes': typeof AppSettingsMailboxesRoute
   '/_app/settings/members': typeof AppSettingsMembersRoute
+  '/_app/settings/notifications': typeof AppSettingsNotificationsRoute
   '/_app/settings/rules': typeof AppSettingsRulesRoute
   '/_app/settings/sending': typeof AppSettingsSendingRoute
   '/_app/settings/sessions': typeof AppSettingsSessionsRoute
@@ -991,6 +1001,7 @@ export interface FileRouteTypes {
     | '/settings/inbound'
     | '/settings/mailboxes'
     | '/settings/members'
+    | '/settings/notifications'
     | '/settings/rules'
     | '/settings/sending'
     | '/settings/sessions'
@@ -1082,6 +1093,7 @@ export interface FileRouteTypes {
     | '/settings/inbound'
     | '/settings/mailboxes'
     | '/settings/members'
+    | '/settings/notifications'
     | '/settings/rules'
     | '/settings/sending'
     | '/settings/sessions'
@@ -1185,6 +1197,7 @@ export interface FileRouteTypes {
     | '/_app/settings/inbound'
     | '/_app/settings/mailboxes'
     | '/_app/settings/members'
+    | '/_app/settings/notifications'
     | '/_app/settings/rules'
     | '/_app/settings/sending'
     | '/_app/settings/sessions'
@@ -1610,6 +1623,13 @@ declare module '@tanstack/react-router' {
       path: '/members'
       fullPath: '/settings/members'
       preLoaderRoute: typeof AppSettingsMembersRouteImport
+      parentRoute: typeof AppSettingsRoute
+    }
+    '/_app/settings/notifications': {
+      id: '/_app/settings/notifications'
+      path: '/notifications'
+      fullPath: '/settings/notifications'
+      preLoaderRoute: typeof AppSettingsNotificationsRouteImport
       parentRoute: typeof AppSettingsRoute
     }
     '/_app/settings/rules': {
@@ -2172,6 +2192,7 @@ interface AppSettingsRouteChildren {
   AppSettingsInboundRoute: typeof AppSettingsInboundRoute
   AppSettingsMailboxesRoute: typeof AppSettingsMailboxesRoute
   AppSettingsMembersRoute: typeof AppSettingsMembersRoute
+  AppSettingsNotificationsRoute: typeof AppSettingsNotificationsRoute
   AppSettingsRulesRoute: typeof AppSettingsRulesRoute
   AppSettingsSendingRoute: typeof AppSettingsSendingRoute
   AppSettingsSessionsRoute: typeof AppSettingsSessionsRoute
@@ -2194,6 +2215,7 @@ const AppSettingsRouteChildren: AppSettingsRouteChildren = {
   AppSettingsInboundRoute: AppSettingsInboundRoute,
   AppSettingsMailboxesRoute: AppSettingsMailboxesRoute,
   AppSettingsMembersRoute: AppSettingsMembersRoute,
+  AppSettingsNotificationsRoute: AppSettingsNotificationsRoute,
   AppSettingsRulesRoute: AppSettingsRulesRoute,
   AppSettingsSendingRoute: AppSettingsSendingRoute,
   AppSettingsSessionsRoute: AppSettingsSessionsRoute,

@@ -16,7 +16,7 @@ export type Limits = {
 export type Tool = {
   name: string
   what: string
-  scope: Exclude<Scope, "admin">
+  scope: Scope
   effect: "read" | "draft" | "sends" | "event" | "writes"
   /** The issue that shipped it, when it came after the first ten (HAL-3303). */
   issue?: string
@@ -24,7 +24,8 @@ export type Tool = {
 
 /**
  * The built MCP tools, from the server's tools/list (src/mcp/tools.ts): the first ten (HAL-3303), the agent tools
- * (HAL-3459) and wait_for_mail (HAL-3461), grouped by the scope that unlocks them.
+ * (HAL-3459), wait_for_mail (HAL-3461) and the audience and campaign tools (HAL-3463), by the scope that
+ * unlocks them. logic.test.ts checks the names and scopes against the server's.
  */
 export const TOOLS: readonly Tool[] = [
   {
@@ -143,24 +144,26 @@ export const TOOLS: readonly Tool[] = [
     effect: "event",
     what: "Records an event a contact did (signed_up, upgraded…), which segments and automations act on.",
   },
-]
-
-export type PlannedTool = {
-  name: string
-  what: string
-  scope: Scope
-  effect: "read" | "draft" | "sends" | "writes"
-  issue: string
-}
-
-/** Tools filed but not built: HAL-3463 (more tools). Shown tagged, never offered. */
-export const PLANNED_TOOLS: readonly PlannedTool[] = [
+  {
+    name: "search_contacts",
+    scope: "read",
+    effect: "read",
+    issue: "HAL-3463",
+    what: "Contacts by email or name: status, fields and topics.",
+  },
+  {
+    name: "list_segments",
+    scope: "read",
+    effect: "read",
+    issue: "HAL-3463",
+    what: "Saved segments, how many contacts each matches and what uses them.",
+  },
   {
     name: "list_templates",
     scope: "read",
     effect: "read",
     issue: "HAL-3463",
-    what: "Templates with their published version and last edit.",
+    what: "Templates with their subject and published version.",
   },
   {
     name: "render_template",
@@ -170,18 +173,11 @@ export const PLANNED_TOOLS: readonly PlannedTool[] = [
     what: "A template rendered with sample data: subject, HTML and text.",
   },
   {
-    name: "list_segments",
-    scope: "read",
-    effect: "read",
-    issue: "HAL-3463",
-    what: "Saved segments and how many contacts each matches now.",
-  },
-  {
     name: "message_status",
     scope: "read",
     effect: "read",
     issue: "HAL-3463",
-    what: "Where one sent message is: delivered, deferred, bounced, complained, with its events.",
+    what: "Where one sent message is: delivered, deferred, bounced or complained, with its events.",
   },
   {
     name: "list_alerts",
@@ -191,32 +187,39 @@ export const PLANNED_TOOLS: readonly PlannedTool[] = [
     what: "Open alerts by severity, the same list as the bell.",
   },
   {
-    name: "search_contacts",
-    scope: "read",
-    effect: "read",
-    issue: "HAL-3463",
-    what: "Contacts by email, name, field or topic.",
-  },
-  {
-    name: "schedule_campaign",
-    scope: "send",
-    effect: "sends",
-    issue: "HAL-3463",
-    what: "Schedules a campaign. Without confirm: true it answers what would happen and sends nothing.",
-  },
-  {
-    name: "pause_campaign",
-    scope: "send",
-    effect: "sends",
-    issue: "HAL-3463",
-    what: "Pauses a sending campaign. Without confirm: true it answers what would happen.",
-  },
-  {
-    name: "audience writes",
+    name: "add_or_update_contact",
     scope: "admin",
     effect: "writes",
     issue: "HAL-3463",
-    what: "Create and update contacts and their topics. Admin scope for now; tool names not fixed.",
+    what: "Adds a contact, or updates the name and fields of one with that email. A new one is subscribed unless told not to.",
+  },
+  {
+    name: "unsubscribe_contact",
+    scope: "admin",
+    effect: "writes",
+    issue: "HAL-3463",
+    what: "Unsubscribes a contact from one topic, or from everything.",
+  },
+  {
+    name: "add_to_topic",
+    scope: "admin",
+    effect: "writes",
+    issue: "HAL-3463",
+    what: "Subscribes a contact to a topic. One with double opt-in mails a confirmation first.",
+  },
+  {
+    name: "schedule_campaign",
+    scope: "admin",
+    effect: "sends",
+    issue: "HAL-3463",
+    what: "Schedules a draft campaign. Without confirm: true it says who it would reach and sends nothing.",
+  },
+  {
+    name: "pause_campaign",
+    scope: "admin",
+    effect: "writes",
+    issue: "HAL-3463",
+    what: "Pauses a scheduled or sending campaign. Without confirm: true it says what would happen.",
   },
 ]
 
