@@ -33,7 +33,17 @@ export function useMailboxLive(mailboxId: string | undefined, onFrame?: (f: Live
       if (Array.isArray(f.counts)) {
         const folders = f.counts
         // The first frame usually beats `GET …/folders`, which also carries the labels and smart folders.
-        changeLoaded<{ folders: FolderCount[] }>(qc, foldersKey(mailboxId), (old) => ({ ...old, folders }))
+        const scheduled = f.scheduled
+        changeLoaded<{ folders: FolderCount[]; views?: Record<string, unknown> }>(
+          qc,
+          foldersKey(mailboxId),
+          (old) => ({
+            ...old,
+            folders,
+            // Draft frames say how many are scheduled now.
+            ...(old.views && typeof scheduled === "number" ? { views: { ...old.views, scheduled } } : {}),
+          }),
+        )
       }
       if (f.type === "reset") qc.invalidateQueries({ queryKey: ["mailboxes", mailboxId] })
       onFrame?.(f)
