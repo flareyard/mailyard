@@ -106,7 +106,7 @@ const multipart = (subtype: "alternative" | "mixed", parts: ReadonlyArray<Part>)
 }
 
 /** text and html as multipart/alternative, wrapped in multipart/mixed when there are attachments. */
-const bodyOf = (m: Outgoing): Part => {
+const bodyOf = (m: Pick<Outgoing, "text" | "html" | "attachments">): Part => {
   const alternatives: Array<Part> = []
   if (m.text !== undefined) alternatives.push(textPart("text/plain", m.text))
   if (m.html !== undefined) alternatives.push(textPart("text/html", m.html))
@@ -123,7 +123,8 @@ const bodyOf = (m: Outgoing): Part => {
 }
 
 export const buildMime = (
-  m: Outgoing,
+  // A draft may have no recipients yet.
+  m: Omit<Outgoing, "to"> & { readonly to: ReadonlyArray<Address> },
   extra: { readonly messageId?: string | null; readonly date?: Date; readonly bccInHeaders?: boolean } = {},
 ) => {
   const headers: Array<string> = [

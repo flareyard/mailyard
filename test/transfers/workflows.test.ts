@@ -1,8 +1,11 @@
 import { env, exports } from "cloudflare:workers"
+import * as Effect from "effect/Effect"
+import type * as Layer from "effect/Layer"
 import { unzipSync } from "fflate"
 import { describe, expect, it } from "vitest"
-import { PART_SIZE } from "../../src/exports/exporter.ts"
-import { parseMbox } from "../../src/imports/mbox.ts"
+import { exportChunk, finishExport, PART_SIZE, planExport } from "../../src/exports/exporter.ts"
+import { mboxEntry, parseMbox } from "../../src/imports/mbox.ts"
+import { appLayer } from "../../src/layers.ts"
 import { handleEmail } from "../../src/workers/inbound.ts"
 import { installDohFixture } from "../dns.ts"
 import { ADMIN, call, json } from "../helpers.ts"
@@ -117,6 +120,175 @@ describe("export, then re-import the export", () => {
       `${m.messageId}|${m.subject}|${m.rawKey}|${m.size}`
     // Same Message-IDs and subjects, and the same raw object: the bytes came back identical.
     expect(copy.map(key).sort()).toEqual(original.map(key).sort())
+  }, 120_000)
+
+  it("restores folders, labels, flags and drafts into a new mailbox, once", async () => {
+    const source = await mailbox("filed")
+    const box = env.MAILBOX.get(env.MAILBOX.idFromName(source.id))
+    for (const n of [0, 1, 2])
+      await receive(
+        simpleMessage({
+          to: source.address,
+          subject: `Subject ${n}`,
+          body: "x",
+          messageId: `<f-${n}@example.org>`,
+        }),
+        source.address,
+      )
+    const [m2, m1, m0] = (await box.messages({})).messages
+    if (!m0 || !m1 || !m2) throw new Error("three messages expected")
+    const label = await box.ensureLabel("Reçus, 2026")
+    await box.addLabelsToMessage(m0.id, [label.id])
+    await box.updateMessages([m0.id], { seen: true, starred: true, answered: true })
+    await box.updateMessages([m1.id], { folder: "trash" })
+    await env.STORE.put(`upl/${source.id}/file`, "contents of the file")
+    await box.saveDraft({
+      inReplyTo: m0.messageId,
+      references: [m0.messageId as string],
+      replyMode: "reply",
+      sourceMessageId: m0.id,
+      threadId: m0.threadId,
+      from: source.address,
+      to: [{ name: "Ada", address: "ada@example.org" }],
+      bcc: [{ name: null, address: "quiet@example.org" }],
+      subject: "Re: Subject 0",
+      bodyText: "Two lines,\nno newline at the end",
+      bodyHtml: "<p>Two lines</p>",
+      attachments: [{ key: `upl/${source.id}/file`, filename: "reçu.txt", mimeType: "text/plain", size: 20 }],
+    })
+    await box.saveDraft({ subject: "", bodyText: "nobody yet" })
+
+    const started = await json<{ id: string }>(
+      await call(`/v1/mailboxes/${source.id}/exports`, { method: "POST", key: ADMIN }),
+    )
+    const done = await settle(() =>
+      call(`/v1/mailboxes/${source.id}/exports/${started.id}`, { key: ADMIN }).then((r) =>
+        json<{ status: string; messageCount: number; error: string | null }>(r),
+      ),
+    )
+    expect(done).toMatchObject({ status: "complete", messageCount: 3, error: null })
+
+    const restore = async (into: string) => {
+      const { id } = await json<{ id: string }>(
+        await call(`/v1/mailboxes/${into}/imports`, {
+          method: "POST",
+          key: ADMIN,
+          json: { source: "mbox", exportId: started.id },
+        }),
+      )
+      const r = await settle(() =>
+        call(`/v1/mailboxes/${into}/imports/${id}`, { key: ADMIN }).then((res) =>
+          json<{ status: string; totals: Record<string, number> }>(res),
+        ),
+      )
+      return r.totals
+    }
+    const target = await mailbox("restored")
+    expect(await restore(target.id)).toMatchObject({ source: 5, imported: 5, failed: 0 })
+    const copy = env.MAILBOX.get(env.MAILBOX.idFromName(target.id))
+    const byId = new Map((await copy.messages({})).messages.map((m) => [m.messageId, m]))
+    const names = new Map((await copy.labels()).map((l) => [l.id, l.name]))
+    const r0 = byId.get(m0.messageId)
+    expect(r0).toMatchObject({
+      folder: "inbox",
+      seen: true,
+      starred: true,
+      answered: true,
+      rawKey: m0.rawKey,
+    })
+    expect(r0?.receivedAt).toBe(m0.receivedAt)
+    expect(r0?.labelIds.map((id) => names.get(id))).toEqual(["Reçus, 2026"])
+    expect(byId.get(m1.messageId)).toMatchObject({ folder: "trash" })
+    expect(byId.get(m2.messageId)).toMatchObject({ folder: "inbox", seen: false, starred: false })
+
+    const drafts = await copy.drafts({})
+    const reply = drafts.find((d) => d.subject !== "")
+    expect(drafts.map((d) => d.bodyText).sort()).toEqual(
+      ["Two lines,\nno newline at the end", "nobody yet"].sort(),
+    )
+    expect(reply).toMatchObject({
+      // The old address isn't this mailbox's to send from.
+      from: null,
+      to: [{ name: "Ada", address: "ada@example.org" }],
+      bcc: [{ name: null, address: "quiet@example.org" }],
+      bodyHtml: "<p>Two lines</p>",
+      status: "draft",
+      threadId: r0?.threadId,
+      sourceMessageId: r0?.id,
+    })
+    const [file] = reply?.attachments ?? []
+    expect(file).toMatchObject({ filename: "reçu.txt", mimeType: "text/plain" })
+    expect(file?.key.startsWith(`upl/${target.id}/`)).toBe(true)
+    expect(await (await env.STORE.get(file?.key as string))?.text()).toBe("contents of the file")
+
+    // The same file again, into the copy or back into the original, adds nothing.
+    expect(await restore(target.id)).toMatchObject({ source: 5, imported: 0, duplicates: 5 })
+    expect(await restore(source.id)).toMatchObject({ source: 5, imported: 0, duplicates: 5 })
+    expect(await copy.draftCount()).toBe(2)
+  }, 120_000)
+
+  it("files a Google Takeout mbox by its Gmail labels, drafts left out", async () => {
+    const target = await mailbox("takeout")
+    const entry = (labels: string, n: number) =>
+      mboxEntry(
+        new TextEncoder().encode(
+          `X-GM-THRID: ${n}\r\nX-Gmail-Labels: ${labels}\r\nFrom: ada@example.org\r\nSubject: T${n}\r\nMessage-ID: <t-${n}@example.org>\r\n\r\nx\r\n`,
+        ),
+        "ada@example.org",
+        Date.parse("2026-10-17T09:00:00Z"),
+      )
+    const key = `upl/${target.id}/takeout`
+    await env.STORE.put(
+      key,
+      new Blob([
+        entry("Inbox,Unread,Work", 1),
+        entry("Sent,Opened", 2),
+        entry("Spam", 3),
+        entry("Drafts", 4),
+      ]),
+    )
+    const { id } = await json<{ id: string }>(
+      await call(`/v1/mailboxes/${target.id}/imports`, {
+        method: "POST",
+        key: ADMIN,
+        json: { source: "mbox", uploadKey: key },
+      }),
+    )
+    const done = await settle(() =>
+      call(`/v1/mailboxes/${target.id}/imports/${id}`, { key: ADMIN }).then((r) =>
+        json<{ status: string; totals: Record<string, number>; accountedFor: boolean }>(r),
+      ),
+    )
+    expect(done).toMatchObject({
+      status: "complete",
+      totals: { source: 4, imported: 3, skipped: 1 },
+      accountedFor: true,
+    })
+    const box = env.MAILBOX.get(env.MAILBOX.idFromName(target.id))
+    const placed = (await box.messages({})).messages.map((m) => `${m.subject} ${m.folder} ${m.seen}`)
+    expect(placed.sort()).toEqual(["T1 inbox false", "T2 sent true", "T3 spam true"])
+    expect((await box.labels()).map((l) => l.name)).toEqual(["Work"])
+  }, 60_000)
+
+  it("stops a step as soon as it has enough to upload, even within a page of large messages", async () => {
+    const big = await mailbox("heavy")
+    for (let i = 0; i < 4; i++) {
+      const { raw } = largeMessage(6 * 1024 * 1024)
+      raw[raw.length - 12] = 48 + i
+      await receive(raw, big.address)
+    }
+    const id = `exp_${crypto.randomUUID()}`
+    await env.DB.prepare(
+      "insert into mailbox_exports (id, mailbox_id, status, format) values (?, ?, 'pending', 'both')",
+    )
+      .bind(id, big.id)
+      .run()
+    const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof appLayer>>>) =>
+      Effect.runPromise(effect.pipe(Effect.provide(appLayer(env))))
+    await run(planExport(id))
+    expect(await run(exportChunk(id))).toEqual({ done: false, messages: 2 })
+    while (!(await run(exportChunk(id))).done) {}
+    expect(await run(finishExport(id))).toMatchObject({ messages: 4, missing: 0 })
   }, 120_000)
 
   it("writes large mailboxes in equal 8 MiB parts and still opens as one zip", async () => {

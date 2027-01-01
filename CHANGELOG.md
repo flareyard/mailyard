@@ -27,6 +27,12 @@ What changed in each release of Mailyard, and what to know before updating or go
 - Live updates stop as soon as someone's access does.
 - A locked-out owner can get back in, keys in use are never replaced, and a first deployment won't attach itself to another install's data.
 
+**Moving mail**
+
+- Importing a mailbox's export puts back its folders, labels, flags and drafts. Until now everything landed in the inbox, unread. Exports made before this version don't carry them.
+- A Google Takeout file is filed by its Gmail labels.
+- Exporting or importing very large messages takes much less memory.
+
 **App**
 
 - Notification settings, working push notifications, and a page for connected apps.
