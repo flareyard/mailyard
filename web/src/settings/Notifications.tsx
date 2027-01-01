@@ -62,7 +62,7 @@ function ThisBrowser({ record, ready }: { record: PushRecord | null; ready: bool
   const on = useMutation({
     mutationFn: () => {
       if (!me) throw new Error("Not signed in.")
-      return turnOn(ownerOf(me))
+      return turnOn(ownerOf(me), me.session?.id ?? null)
     },
     onSuccess: () => toast({ title: "Notifications are on", sub: "Send a test to see one" }),
     onSettled: refresh,
@@ -259,8 +259,7 @@ function Browsers({ mine }: { mine: PushRecord | null }) {
             ))}
           </ul>
           <p className="hint" style={{ marginTop: 10 }}>
-            Ending a session from Your sessions doesn’t stop its notifications. For a lost device, remove it
-            here too.
+            Ending a session from Your sessions stops that browser’s notifications too.
           </p>
         </>
       )}

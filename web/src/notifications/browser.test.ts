@@ -99,7 +99,7 @@ describe("this browser's notifications", () => {
   it("says so when the browser's push service never answers", async () => {
     const registration = await navigator.serviceWorker.ready
     registration.pushManager.subscribe = () => new Promise(() => {})
-    await expect(turnOn("mem_ada", 20)).rejects.toThrow(/couldn’t reach its notification service/)
+    await expect(turnOn("mem_ada", null, 20)).rejects.toThrow(/couldn’t reach its notification service/)
     expect(await thisBrowser()).toBeNull()
   })
   it("stops on sign-out, here and in the API", async () => {
@@ -119,6 +119,15 @@ describe("this browser's notifications", () => {
     await leaveBrowser(30)
     expect(Date.now() - start).toBeLessThan(2000)
   })
+  it("moves to the new session when the same person signs in again, and only then", async () => {
+    await turnOn("mem_ada", "ses_1")
+    await keepOnlyFor("mem_ada", "ses_1")
+    expect(owned).toHaveLength(1)
+    await keepOnlyFor("mem_ada", "ses_2")
+    expect(owned).toHaveLength(2)
+    expect(await thisBrowser()).toMatchObject({ owner: "mem_ada", session: "ses_2" })
+  })
+
   it("stops for the last person when someone else signs in, and carries on for the same one", async () => {
     await turnOn("mem_ada")
     await keepOnlyFor("mem_ada")

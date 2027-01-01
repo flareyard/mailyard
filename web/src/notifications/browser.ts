@@ -9,7 +9,8 @@ import type { Me } from "../auth/session.ts"
 const RECORD_CACHE = "mailyard-push"
 const RECORD = "/push-record"
 
-export type PushRecord = { id: string; owner: string; device: string }
+/** `session`: the one the API was last told of. It stops these notifications when that session is ended. */
+export type PushRecord = { id: string; owner: string; device: string; session?: string | null }
 
 /** `install`: an iPhone or iPad, where only an app on the Home Screen can get notifications. */
 export type Support = "yes" | "install" | "no"
@@ -116,8 +117,30 @@ async function reached(asked: Promise<PushSubscription>, waitMs: number): Promis
   )
 }
 
+/** Tells the API about this browser's subscription; it files it under the session asking. */
+async function register(subscription: PushSubscription, owner: string, session: string | null) {
+  const { endpoint, keys } = subscription.toJSON()
+  const device = deviceName(navigator.userAgent, navigator.maxTouchPoints)
+  const saved = await unwrap(
+    api.POST("/v1/push/subscriptions", {
+      body: {
+        endpoint: endpoint ?? "",
+        keys: { p256dh: keys?.p256dh ?? "", auth: keys?.auth ?? "" },
+        device,
+      },
+    }),
+  )
+  const record = { id: saved.id, owner, device, session }
+  await writeRecord(record)
+  return record
+}
+
 /** Asks for permission, subscribes, and tells the API. Call it from a click: browsers ignore it otherwise. */
-export async function turnOn(owner: string, waitMs = 60_000): Promise<PushRecord> {
+export async function turnOn(
+  owner: string,
+  session: string | null = null,
+  waitMs = 60_000,
+): Promise<PushRecord> {
   const permission = await Notification.requestPermission()
   if (permission !== "granted") throw new NotAllowed(permission)
   await navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" })
@@ -130,20 +153,7 @@ export async function turnOn(owner: string, waitMs = 60_000): Promise<PushRecord
     waitMs,
   )
   try {
-    const { endpoint, keys } = subscription.toJSON()
-    const device = deviceName(navigator.userAgent, navigator.maxTouchPoints)
-    const saved = await unwrap(
-      api.POST("/v1/push/subscriptions", {
-        body: {
-          endpoint: endpoint ?? "",
-          keys: { p256dh: keys?.p256dh ?? "", auth: keys?.auth ?? "" },
-          device,
-        },
-      }),
-    )
-    const record = { id: saved.id, owner, device }
-    await writeRecord(record)
-    return record
+    return await register(subscription, owner, session)
   } catch (e) {
     await subscription.unsubscribe()
     throw e
@@ -168,11 +178,18 @@ export async function leaveBrowser(waitMs = 3000): Promise<void> {
   await Promise.race([off, new Promise((r) => setTimeout(r, waitMs))])
 }
 
-/** Someone else signed in here without the last person signing out: that person's notifications stop. */
-export async function keepOnlyFor(owner: string): Promise<void> {
+/**
+ * Someone else signed in here without the last person signing out: that person's notifications stop.
+ * The same person signed in again: theirs move to the new session, so ending it from elsewhere stops them.
+ */
+export async function keepOnlyFor(owner: string, session: string | null = null): Promise<void> {
   if (pushSupport() !== "yes") return
   const record = await readRecord()
-  if (record && record.owner !== owner) await forget()
+  if (!record) return
+  if (record.owner !== owner) return forget()
+  if (!session || record.session === session) return
+  const subscription = await currentSubscription()
+  if (subscription) await register(subscription, owner, session)
 }
 
 /** Follows a clicked notification inside the open app. Returns the way to stop listening. */

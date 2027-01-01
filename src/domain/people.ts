@@ -11,7 +11,7 @@ import { randomToken, sha256, timingSafeEqual } from "./crypto.ts"
 import { HOLDS_MAIL } from "./mailboxes.ts"
 import { parseParty, sendBulkMessage } from "./outbox.ts"
 import type { Role } from "./permissions.ts"
-import { putWorkspaceSetting, workspaceSetting } from "./sessions.ts"
+import { putWorkspaceSetting, stopEndedPush, workspaceSetting } from "./sessions.ts"
 
 /**
  * People in the workspace (HAL-3361): claiming it, signing in by email link, invitations, roles,
@@ -244,6 +244,7 @@ const endSessionsOf = Effect.fn("people.endSessions")(function* (memberId: strin
       .where(and(eq(sessions.memberId, memberId), isNull(sessions.endedAt)))
       .run(),
   )
+  yield* stopEndedPush()
 })
 
 const actorOf = (caller: Caller) => caller.keyId

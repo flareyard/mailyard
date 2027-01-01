@@ -1953,6 +1953,8 @@ export const pushSubscriptions = sqliteTable(
     p256dh: text("p256dh").notNull(),
     auth: text("auth").notNull(),
     device: text("device"),
+    /** The session that browser was last signed in with: ending it ends these notifications too. */
+    sessionId: text("session_id"),
     createdAt: integer("created_at").notNull(),
     lastSentAt: integer("last_sent_at"),
     failures: integer("failures").notNull().default(0),

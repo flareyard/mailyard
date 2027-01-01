@@ -36,11 +36,12 @@ What changed in each release of Mailyard, and what to know before updating or go
 **App**
 
 - Notification settings, working push notifications, and a page for connected apps.
+- Ending a session from another browser stops that browser's notifications.
 - Larger touch targets on tablets.
 
 **Updating from 0.3.3 or earlier**
 
-- Two database migrations, `0055` and `0056`, go in before the new version. Flareyard does this in order.
+- Three database migrations, `0055` to `0057`, go in before the new version. Flareyard does this in order.
 - Three dead-letter queues get a reader: `mailyard-inbound-dlq`, `mailyard-email-events-dlq` and `mailyard-automation-triggers-dlq`. The Worker can also write to `mailyard-email-events`.
 - The first hourly check closes sends that have been stuck in the queue for a long time as unconfirmed. It doesn't send them again.
 

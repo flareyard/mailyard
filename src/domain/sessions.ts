@@ -1,8 +1,16 @@
-import { and, desc, eq, gt, isNull, lt, ne, or } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { Bindings } from "../Bindings.ts"
-import { apiKeys, mailboxes, mailboxPeople, members, sessions, settings } from "../db/schema.ts"
+import {
+  apiKeys,
+  mailboxes,
+  mailboxPeople,
+  members,
+  pushSubscriptions,
+  sessions,
+  settings,
+} from "../db/schema.ts"
 import { Ids } from "../kit/index.ts"
 import { Database } from "../services/Database.ts"
 import { type Caller, isRevoked, ROOT, recordUse, type Scope } from "./apiKeys.ts"
@@ -187,6 +195,27 @@ export const resolveSession = Effect.fn("sessions.resolve")(function* (token: st
   return caller
 })
 
+/**
+ * Stops the notifications of browsers whose session was ended: a lost phone that was signed out from
+ * here mustn't go on showing who wrote. A session that only expired keeps them, until the person signs in
+ * there again. Runs after every ending, and hourly for one that broke in between.
+ */
+export const stopEndedPush = Effect.fn("sessions.stopPush")(function* () {
+  const database = yield* Database
+  yield* database.query("sessions.stopPush", (db) =>
+    db
+      .delete(pushSubscriptions)
+      .where(
+        // d1: bounded: a subquery, not a list.
+        inArray(
+          pushSubscriptions.sessionId,
+          db.select({ id: sessions.id }).from(sessions).where(isNotNull(sessions.endedAt)),
+        ),
+      )
+      .run(),
+  )
+})
+
 /** Ends the session behind a cookie token, if there is one. Signing out twice is not an error. */
 export const endSessionByToken = Effect.fn("sessions.endByToken")(function* (
   token: string,
@@ -201,6 +230,7 @@ export const endSessionByToken = Effect.fn("sessions.endByToken")(function* (
       .where(and(eq(sessions.tokenHash, hash), isNull(sessions.endedAt)))
       .run(),
   )
+  yield* stopEndedPush()
 })
 
 /** Sessions still working: not ended, not expired. */
@@ -247,6 +277,7 @@ export const endSession = Effect.fn("sessions.end")(function* (caller: Caller, i
       .run(),
   )
   if ((result.meta.changes ?? 0) === 0) return yield* new SessionNotFound({ id })
+  yield* stopEndedPush()
 })
 
 /** "Sign out everywhere else": ends every live session of the caller's key except the current one. */
@@ -265,6 +296,7 @@ export const endOtherSessions = Effect.fn("sessions.endOthers")(function* (calle
       )
       .run(),
   )
+  yield* stopEndedPush()
   return { ended: result.meta.changes ?? 0 }
 })
 
@@ -272,6 +304,8 @@ export const endOtherSessions = Effect.fn("sessions.endOthers")(function* (calle
 export const pruneSessions = Effect.fn("sessions.prune")(function* (now = Date.now()) {
   const database = yield* Database
   const cutoff = now - SESSION_MAX_MS
+  // Before the rows that say so are gone.
+  yield* stopEndedPush()
   yield* database.query("sessions.prune", (db) =>
     db
       .delete(sessions)

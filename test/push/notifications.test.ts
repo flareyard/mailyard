@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import { afterEach, describe, expect, it } from "vitest"
 import { Bindings } from "../../src/Bindings.ts"
+import { stopEndedPush } from "../../src/domain/sessions.ts"
 import { SecretBox } from "../../src/domain/webhooks.ts"
 import { notifyAlertPush, resetVapidCache } from "../../src/push/notifications.ts"
 import { fromB64url } from "../../src/push/webPush.ts"
@@ -237,6 +238,72 @@ describe("Web Push (HAL-3369)", () => {
         })
       ).status,
     ).toBe(400)
+  })
+
+  it("stops with the session it belongs to, however that session ends", async () => {
+    const { key } = await createKey("secret", ["read", "send"])
+    const signIn = async () => {
+      const res = await call("/v1/session", {
+        method: "POST",
+        json: { key },
+        headers: { origin: "https://mailyard.test" },
+      })
+      const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0] as string
+      const as = (path: string, method = "GET", body?: unknown) =>
+        call(path, {
+          method,
+          headers: { cookie, origin: "https://mailyard.test" },
+          ...(body !== undefined ? { json: body } : {}),
+        })
+      const me = await json<{ session: { id: string } }>(await as("/v1/me"))
+      return { as, id: me.session.id }
+    }
+    const add = async (
+      who: Awaited<ReturnType<typeof signIn>>,
+      endpoint = `https://push.test/send/${uid()}`,
+    ) => {
+      const sub = await subscriber()
+      const res = await who.as("/v1/push/subscriptions", "POST", {
+        endpoint,
+        keys: { p256dh: sub.p256dh, auth: sub.authB64 },
+        device: who.id,
+      })
+      expect(res.status).toBe(200)
+      return endpoint
+    }
+    const [laptop, phone, tablet, desk] = [await signIn(), await signIn(), await signIn(), await signIn()]
+    await add(laptop)
+    const moved = await add(phone)
+    await add(tablet)
+    await add(desk)
+    await subscribe(key, "no session")
+    const left = async () =>
+      (
+        await json<{ subscriptions: Array<{ device: string }> }>(await laptop.as("/v1/push/subscriptions"))
+      ).subscriptions
+        .map((s) => s.device)
+        .sort()
+
+    // The phone's browser signs in again: its subscription follows the new session.
+    const again = await signIn()
+    await add(again, moved)
+    expect((await laptop.as(`/v1/sessions/${phone.id}`, "DELETE")).status).toBeLessThan(300)
+    expect(await left()).toEqual([laptop.id, tablet.id, desk.id, again.id, "no session"].sort())
+
+    await laptop.as(`/v1/sessions/${again.id}`, "DELETE")
+    expect(await left()).toEqual([laptop.id, tablet.id, desk.id, "no session"].sort())
+    await tablet.as("/v1/session", "DELETE")
+    expect(await left()).toEqual([laptop.id, desk.id, "no session"].sort())
+    await laptop.as("/v1/sessions", "DELETE")
+    expect(await left()).toEqual([laptop.id, "no session"].sort())
+
+    // One that only expired keeps its notifications.
+    await env.DB.prepare("update sessions set expires_at = 1 where id = ?").bind(laptop.id).run()
+    await runtimeFor(env).runPromise(stopEndedPush())
+    const kept = await env.DB.prepare("select count(*) n from push_subscriptions where session_id = ?")
+      .bind(laptop.id)
+      .first<{ n: number }>()
+    expect(kept?.n).toBe(1)
   })
 
   it("tries a brand-new subscription again when the push service doesn't know it yet", async () => {
