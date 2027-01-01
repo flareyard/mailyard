@@ -2,7 +2,9 @@
 
 What changed in each release of Mailyard, and what to know before updating or going back.
 
-## Unreleased
+## 0.3.5
+
+0.3.4 was prepared but never published.
 
 **Sending**
 
