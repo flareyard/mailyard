@@ -504,7 +504,9 @@ function MboxImport() {
           </div>
         ) : null}
         <p className="hint">
-          Messages land in {local}’s folders by their own flags; duplicates already here are skipped.
+          An export from Mailyard goes back into {local} with its folders, labels and drafts. A Google Takeout
+          file is filed by its Gmail labels. Anything else lands in the inbox. Messages already here are
+          skipped.
         </p>
         {problem ? (
           <p className="field-error" role="alert">

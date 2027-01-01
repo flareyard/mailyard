@@ -1895,7 +1895,7 @@ export class MailboxStore {
    * Creates or updates a draft. Editing a scheduled draft takes it off the schedule, as Gmail does; a
    * draft already due is being sent and can't change.
    */
-  saveDraft(input: DraftInput) {
+  saveDraft(input: DraftInput, newDraftId = newId("drf")) {
     return this.transaction(() => {
       const now = this.now()
       const existing = input.id ? this.draft(input.id) : null
@@ -1904,7 +1904,7 @@ export class MailboxStore {
       const threadId = input.threadId === undefined ? (existing?.threadId ?? null) : input.threadId
       if (threadId !== null && !this.threadRow(threadId))
         throw mailboxError("not_found", `No thread ${threadId}`)
-      const id = existing?.id ?? newId("drf")
+      const id = existing?.id ?? newDraftId
       const merged = {
         threadId,
         inReplyTo: input.inReplyTo === undefined ? (existing?.inReplyTo ?? null) : input.inReplyTo,
@@ -1956,6 +1956,32 @@ export class MailboxStore {
         events: [this.draftsChanged([draft])],
       }
     })
+  }
+
+  /** Drafts in id order, a page at a time, for the export. `after` is the last id of the page before. */
+  draftsAfter(after: string | null, limit: number) {
+    return this.sql
+      .exec("SELECT * FROM drafts WHERE id > ? ORDER BY id LIMIT ?", after ?? "", clampLimit(limit))
+      .toArray()
+      .map((r) => this.toDraft(r))
+  }
+
+  draftCount(): number {
+    return this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM drafts").one().n
+  }
+
+  /**
+   * Puts back a draft from an export, as an unsent draft whatever it was. `id` is worked out from where it
+   * came from, so restoring the same file twice adds it once. It joins its conversation when that's here.
+   */
+  restoreDraft(id: string, input: DraftInput, sourceMessageId: string | null) {
+    if (this.draft(id)) return { stored: false, events: [] as Array<MailboxEvent> }
+    const source = sourceMessageId ? this.messageIdHolder(sourceMessageId) : null
+    const answered = input.inReplyTo ? this.messageIdHolder(input.inReplyTo) : null
+    const inThread = answered ?? (input.replyMode === "forward" ? null : source)
+    const thread = inThread ? this.message(inThread)?.threadId : null
+    const { events } = this.saveDraft({ ...input, sourceMessageId: source, threadId: thread ?? null }, id)
+    return { stored: true, events }
   }
 
   /** Puts a draft on the schedule. At `sendAt` the alarm marks it `due` for the sender. */

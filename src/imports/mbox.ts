@@ -16,7 +16,10 @@ const asctime = (ms: number) => {
 
 /** CRLF to LF, with mboxrd From-quoting applied to every line. */
 const quoteLines = (raw: Uint8Array) => {
-  const out: Array<number> = []
+  // Sized once: a growing array of numbers takes many times the message's own size. At most one byte is
+  // added for every "From ", and one at the end.
+  const out = new Uint8Array(raw.length + Math.ceil(raw.length / 5) + 1)
+  let n = 0
   let lineStart = true
   for (let i = 0; i < raw.length; i++) {
     const b = raw[i] as number
@@ -31,15 +34,15 @@ const quoteLines = (raw: Uint8Array) => {
         raw[j + 3] === 0x6d &&
         raw[j + 4] === 0x20
       )
-        out.push(0x3e)
+        out[n++] = 0x3e
       lineStart = false
     }
     if (b === 0x0d && raw[i + 1] === 0x0a) continue
-    out.push(b)
+    out[n++] = b
     if (b === 0x0a) lineStart = true
   }
-  if (out.length === 0 || out[out.length - 1] !== 0x0a) out.push(0x0a)
-  return Uint8Array.from(out)
+  if (n === 0 || out[n - 1] !== 0x0a) out[n++] = 0x0a
+  return out.subarray(0, n)
 }
 
 /** One message as an mbox entry: its `From ` line, the quoted message, and the blank separator line. */
@@ -82,7 +85,10 @@ export const mboxRanges = (bytes: Uint8Array) => {
 
 /** Undoes mboxrd quoting and turns LF back into CRLF. */
 export const mboxMessage = (body: Uint8Array) => {
-  const out: Array<number> = []
+  let lines = 0
+  for (const b of body) if (b === 0x0a) lines++
+  const out = new Uint8Array(body.length + lines)
+  let n = 0
   let lineStart = true
   for (let i = 0; i < body.length; i++) {
     const b = body[i] as number
@@ -98,20 +104,20 @@ export const mboxMessage = (body: Uint8Array) => {
       ) {
         i++ // drop one '>'
         lineStart = false
-        out.push(body[i] as number)
+        out[n++] = body[i] as number
         continue
       }
     }
     lineStart = false
     if (b === 0x0a) {
-      if (out[out.length - 1] !== 0x0d) out.push(0x0d)
-      out.push(0x0a)
+      if (out[n - 1] !== 0x0d) out[n++] = 0x0d
+      out[n++] = 0x0a
       lineStart = true
       continue
     }
-    out.push(b)
+    out[n++] = b
   }
-  return Uint8Array.from(out)
+  return out.slice(0, n)
 }
 
 /** Every message in an mbox, as CRLF bytes. */

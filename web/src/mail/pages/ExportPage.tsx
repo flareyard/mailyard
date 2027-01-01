@@ -81,7 +81,7 @@ export function ExportPage() {
         </>
       }
       title={`Export ${local}`}
-      sub={`Every message in ${local}, as one mbox file and a zip of .eml files.`}
+      sub={`Every message and draft in ${local}, as one mbox file and a zip of .eml files. Import the export to put it all back.`}
     >
       {list.isPending ? (
         <section className="panel" aria-busy="true">

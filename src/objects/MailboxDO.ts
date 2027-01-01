@@ -496,6 +496,18 @@ export class MailboxDO extends DurableObject<Env> {
     return this.store.draft(id)
   }
 
+  draftsAfter(after: string | null, limit: number) {
+    return this.store.draftsAfter(after, limit)
+  }
+
+  draftCount() {
+    return this.store.draftCount()
+  }
+
+  async restoreDraft(id: string, input: DraftInput, sourceMessageId: string | null) {
+    return await this.apply(this.store.restoreDraft(id, input, sourceMessageId))
+  }
+
   async saveDraft(input: DraftInput) {
     return await this.apply(this.store.saveDraft(input))
   }

@@ -3,11 +3,14 @@ import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { Bindings } from "../Bindings.ts"
-import { mailboxExports } from "../db/schema.ts"
+import { mailboxExports, mailboxes } from "../db/schema.ts"
 import { raiseAlert } from "../domain/alerts.ts"
+import { type Filing, withFiling } from "../imports/filing.ts"
 import { mboxEntry } from "../imports/mbox.ts"
 import { BlobStore } from "../kit/index.ts"
+import { buildMime } from "../mail/mime.ts"
 import { callMailbox } from "../mail/rpc.ts"
+import type { Draft } from "../mailbox/types.ts"
 import { Database } from "../services/Database.ts"
 import { type CentralEntry, centralDirectory, localEntry } from "./zip.ts"
 
@@ -20,6 +23,9 @@ import { type CentralEntry, centralDirectory, localEntry } from "./zip.ts"
  */
 export const PART_SIZE = 8 * 1024 * 1024
 const PAGE = 100
+const DRAFT_PAGE = 20
+/** A draft's files past this are left out: they're encoded in memory, and one draft must not end an export. */
+const DRAFT_FILES_LIMIT = 25 * 1024 * 1024
 
 export class ExportNotFound extends Schema.TaggedError<ExportNotFound>()("ExportNotFound", {
   id: Schema.String,
@@ -37,8 +43,11 @@ interface ExportState extends Record<string, unknown> {
   readonly mbox: UploadState
   readonly zip: UploadState & { readonly offset: number; readonly cdChunks: number }
   readonly cursor: string | null
+  /** Once the messages are written, the id of the last draft written ("" before the first). */
+  readonly drafts?: string | undefined
   readonly done: boolean
   readonly messages: number
+  /** Messages whose original is gone, and files left off drafts. */
   readonly missing: number
 }
 
@@ -87,7 +96,9 @@ export const planExport = Effect.fn("exports.plan")(function* (exportId: string)
   const row = yield* loadExport(exportId)
   const { STORE } = yield* Bindings
   const keys = exportKeys(exportId)
-  const total = yield* callMailbox(row.mailboxId, (s) => s.count())
+  const total =
+    (yield* callMailbox(row.mailboxId, (s) => s.count())) +
+    (yield* callMailbox(row.mailboxId, (s) => s.draftCount()))
   if (total === 0) {
     // Nothing to stream: an empty mbox, and a zip that is only its (empty) central directory.
     const zipBytes = centralDirectory([], 0)
@@ -128,8 +139,45 @@ export const planExport = Effect.fn("exports.plan")(function* (exportId: string)
   return { total, complete: false }
 })
 
+/** A draft as a message other mail apps can open, and what it takes to put the draft back. */
+const draftMessage = Effect.fn("exports.draft")(function* (draft: Draft, mailboxAddress: string) {
+  const blobs = yield* BlobStore
+  const files: Array<{ filename: string; mimeType: string; bytes: Uint8Array }> = []
+  let left = DRAFT_FILES_LIMIT
+  for (const a of draft.attachments) {
+    if (a.size > left) continue
+    const blob = yield* blobs.get(a.key)
+    if (Option.isNone(blob)) continue
+    left -= a.size
+    files.push({ filename: a.filename, mimeType: a.mimeType, bytes: blob.value.body })
+  }
+  const party = (p: { readonly name: string | null; readonly address: string }) => ({
+    email: p.address,
+    ...(p.name ? { name: p.name } : {}),
+  })
+  const raw = buildMime(
+    {
+      from: { email: draft.from ?? mailboxAddress },
+      to: draft.to.map(party),
+      cc: draft.cc.map(party),
+      bcc: draft.bcc.map(party),
+      subject: draft.subject,
+      text: draft.bodyText,
+      ...(draft.bodyHtml === null ? {} : { html: draft.bodyHtml }),
+      attachments: files.map((f) => ({
+        filename: f.filename,
+        type: f.mimeType,
+        content: f.bytes,
+        disposition: "attachment" as const,
+      })),
+    },
+    { date: new Date(draft.updatedAt), bccInHeaders: true },
+  )
+  return { raw, files, leftOut: draft.attachments.length - files.length }
+})
+
 /**
- * One step: tops up both files from the next messages (newest first, a page at a time) until each has
+ * One step: tops up both files from the next messages (newest first), then the drafts, until each has
  * at least one whole part to upload, uploads every whole part, and leaves the remainder in R2 for the
  * next step. When the mailbox runs out, the remainders (and the zip's central directory, whose entries
  * earlier steps kept in R2) go up as the final parts.
@@ -154,32 +202,90 @@ export const exportChunk = Effect.fn("exports.chunk")(function* (exportId: strin
   let cursor = state.cursor
   let messages = state.messages
   let missing = state.missing
+  let drafts = state.drafts
   let exhausted = false
-  while (size(mboxChunks) < PART_SIZE || size(zipChunks) < PART_SIZE) {
+  const full = () => size(mboxChunks) >= PART_SIZE && size(zipChunks) >= PART_SIZE
+  const add = (name: string, raw: Uint8Array, from: string, filing: Filing) => {
+    mboxChunks.push(mboxEntry(withFiling(raw, filing), from, filing.receivedAt))
+    const local = localEntry(name, raw, zipOffset, filing.receivedAt)
+    zipChunks.push(local.bytes)
+    entries.push(local.entry)
+    zipOffset += local.bytes.length
+  }
+  const labels = new Map(
+    (yield* callMailbox(row.mailboxId, (s) => s.labels())).map((l) => [l.id, l.name] as const),
+  )
+  while (drafts === undefined && !full()) {
     const page = yield* callMailbox(row.mailboxId, (s) => s.messages({ limit: PAGE, cursor }))
     for (const m of page.messages) {
+      // Checked for each message, not each page: a page of large ones wouldn't fit in memory.
+      if (full()) break
+      cursor = `${m.receivedAt}:${m.id}`
       const raw = yield* blobs.get(m.rawKey)
       if (Option.isNone(raw)) {
         missing++
         continue
       }
-      mboxChunks.push(mboxEntry(raw.value.body, m.envelopeFrom, m.receivedAt))
       const day = new Date(m.date ?? m.receivedAt).toISOString().slice(0, 10)
-      const local = localEntry(
-        `${m.folder}/${day}-${m.id}.eml`,
-        raw.value.body,
-        zipOffset,
-        m.date ?? m.receivedAt,
-      )
-      zipChunks.push(local.bytes)
-      entries.push(local.entry)
-      zipOffset += local.bytes.length
+      add(`${m.folder}/${day}-${m.id}.eml`, raw.value.body, m.envelopeFrom, {
+        // A restored mailbox has no reminder set, so snoozed mail waits in the inbox.
+        folder: m.folder === "snoozed" ? "inbox" : m.folder,
+        seen: m.seen,
+        starred: m.starred,
+        answered: m.answered,
+        labels: m.labelIds.flatMap((id) => labels.get(id) ?? []),
+        receivedAt: m.receivedAt,
+      })
       messages++
     }
-    cursor = page.nextCursor
-    if (!page.nextCursor) {
-      exhausted = true
-      break
+    const last = page.messages.at(-1)
+    if (!page.nextCursor && (!last || cursor === `${last.receivedAt}:${last.id}`)) drafts = ""
+  }
+  if (drafts !== undefined && !full()) {
+    const database = yield* Database
+    const mailbox = yield* database.query("exports.mailbox", (db) =>
+      db.select({ address: mailboxes.address }).from(mailboxes).where(eq(mailboxes.id, row.mailboxId)).get(),
+    )
+    const address = mailbox?.address ?? ""
+    while (!full()) {
+      const after: string = drafts
+      const page = yield* callMailbox(row.mailboxId, (s) => s.draftsAfter(after, DRAFT_PAGE))
+      for (const d of page) {
+        if (full()) break
+        drafts = d.id
+        const { raw, files, leftOut } = yield* draftMessage(d, address)
+        missing += leftOut
+        const source = d.sourceMessageId
+          ? yield* callMailbox(row.mailboxId, (s) => s.message(d.sourceMessageId as string))
+          : null
+        add(`drafts/${new Date(d.updatedAt).toISOString().slice(0, 10)}-${d.id}.eml`, raw, address, {
+          folder: "drafts",
+          seen: true,
+          starred: false,
+          answered: false,
+          labels: [],
+          receivedAt: d.updatedAt,
+          draft: {
+            id: d.id,
+            from: d.from,
+            to: d.to,
+            cc: d.cc,
+            bcc: d.bcc,
+            subject: d.subject,
+            bodyText: d.bodyText,
+            bodyHtml: d.bodyHtml,
+            attachments: files.map((f) => ({ filename: f.filename, mimeType: f.mimeType })),
+            inReplyTo: d.inReplyTo,
+            references: d.references,
+            replyMode: d.replyMode,
+            sourceMessageId: source?.messageId ?? null,
+          },
+        })
+      }
+      if (page.length < DRAFT_PAGE && (page.at(-1)?.id ?? after) === drafts) {
+        exhausted = true
+        break
+      }
     }
   }
   if (exhausted) {
@@ -237,6 +343,7 @@ export const exportChunk = Effect.fn("exports.chunk")(function* (exportId: strin
       cdChunks: exhausted || entries.length === 0 ? state.zip.cdChunks : state.zip.cdChunks + 1,
     },
     cursor,
+    drafts,
     done: exhausted,
     messages,
     missing,
@@ -269,7 +376,7 @@ export const finishExport = Effect.fn("exports.finish")(function* (exportId: str
     messageCount: state.messages,
     error:
       state.missing > 0
-        ? `${state.missing} message${state.missing === 1 ? " was" : "s were"} missing their original and left out.`
+        ? `${state.missing} message${state.missing === 1 ? " or attached file" : "s or attached files"} couldn't be included: the stored copy is gone, or a draft's files were too large.`
         : null,
     completedAt: Date.now(),
     state: null,

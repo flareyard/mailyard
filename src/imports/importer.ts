@@ -16,6 +16,7 @@ import { BlobStore } from "../kit/index.ts"
 import { callMailbox } from "../mail/rpc.ts"
 import type { Folder } from "../mailbox/types.ts"
 import { Database } from "../services/Database.ts"
+import { type DraftFacts, type Filing, gmailFiling, gmailLabels, readFiling } from "./filing.ts"
 import { mapFolder } from "./folders.ts"
 import { mboxMessage } from "./mbox.ts"
 import { importView } from "./view.ts"
@@ -315,6 +316,13 @@ export const planImport = Effect.fn("imports.plan")(function* (importId: string)
   }
 })
 
+/** IMAP flags for how a message in an mbox was marked. */
+const flagsOf = (m: Pick<Filing, "seen" | "starred"> & { readonly answered?: boolean }) => [
+  ...(m.seen ? ["\\Seen"] : []),
+  ...(m.starred ? ["\\Flagged"] : []),
+  ...(m.answered ? ["\\Answered"] : []),
+]
+
 type Outcome = "imported" | "duplicates" | "failed"
 
 /**
@@ -374,6 +382,60 @@ export const fileImported = Effect.fn("imports.file")(function* (input: {
   return { outcome: (result.stored ? "imported" : "duplicates") as Outcome, reason: null }
 })
 
+/**
+ * Puts back a draft from an export, as an unsent draft. Its id comes from the mailbox and the draft's old
+ * id, so a repeated batch, or the same file again, adds it once.
+ */
+const fileDraft = Effect.fn("imports.fileDraft")(function* (
+  mailbox: { readonly id: string; readonly address: string },
+  raw: Uint8Array,
+  facts: DraftFacts,
+) {
+  const key = yield* Effect.promise(() => sha256Hex(new TextEncoder().encode(`${mailbox.id}:${facts.id}`)))
+  const id = `drf_r${key.slice(0, 27)}`
+  // The draft itself may still be here, when a mailbox's export is put back into the same mailbox.
+  for (const known of [id, facts.id]) {
+    if (yield* callMailbox(mailbox.id, (s) => s.draft(known)))
+      return { outcome: "duplicates" as Outcome, reason: null }
+  }
+  const attachments: Array<{ key: string; filename: string; mimeType: string; size: number }> = []
+  if (facts.attachments.length > 0) {
+    const parsed = yield* Effect.result(parseMessage(raw))
+    if (parsed._tag === "Failure") return { outcome: "failed" as Outcome, reason: parsed.failure.reason }
+    const files = parsed.success.attachments
+    if (files.length !== facts.attachments.length)
+      return { outcome: "failed" as Outcome, reason: "A draft's files couldn't be read." }
+    for (const [n, a] of facts.attachments.entries()) {
+      const content = files[n]?.content ?? new Uint8Array()
+      // Named for this draft: deleting it deletes its uploads, which no other draft may share.
+      const blobKey = `upl/${mailbox.id}/${id}-${n}`
+      yield* (yield* BlobStore).put(blobKey, content, a.mimeType)
+      attachments.push({ key: blobKey, ...a, size: content.byteLength })
+    }
+  }
+  const { stored } = yield* callMailbox(mailbox.id, (s) =>
+    s.restoreDraft(
+      id,
+      {
+        // Another mailbox's address isn't one this one may send from: it goes from its own.
+        from: facts.from === mailbox.address ? facts.from : null,
+        to: facts.to,
+        cc: facts.cc,
+        bcc: facts.bcc,
+        subject: facts.subject,
+        bodyText: facts.bodyText,
+        bodyHtml: facts.bodyHtml,
+        attachments,
+        inReplyTo: facts.inReplyTo,
+        references: facts.references,
+        replyMode: facts.replyMode,
+      },
+      facts.sourceMessageId,
+    ),
+  )
+  return { outcome: (stored ? "imported" : "duplicates") as Outcome, reason: null }
+})
+
 /** One batch, one step: reconnect, fetch, file each message, and record progress. */
 export const runBatch = Effect.fn("imports.batch")(function* (
   importId: string,
@@ -404,23 +466,57 @@ export const runBatch = Effect.fn("imports.batch")(function* (
   const failedUids: Array<number> = []
   let lastError: string | null = null
   let lastUid = folder.lastUid
-  const file = (raw: Uint8Array, flags: ReadonlyArray<string>, receivedAt: number | null) =>
+  const tally = (r: { readonly outcome: Outcome; readonly reason: string | null }) =>
+    Effect.sync(() => {
+      counts[r.outcome]++
+      if (r.outcome === "failed") lastError = r.reason ?? "The message couldn't be read."
+    })
+  const file = (
+    raw: Uint8Array,
+    flags: ReadonlyArray<string>,
+    receivedAt: number | null,
+    place: { readonly folder: Folder; readonly labelIds: ReadonlyArray<string> } = {
+      folder: folder.folder as Folder,
+      labelIds,
+    },
+  ) =>
     fileImported({
       mailboxId: row.mailboxId,
       mailboxAddress: mailbox.address,
       raw,
-      folder: folder.folder as Folder,
-      labelIds,
+      ...place,
       flags,
       receivedAt,
-    }).pipe(
-      Effect.tap((r) =>
-        Effect.sync(() => {
-          counts[r.outcome]++
-          if (r.outcome === "failed") lastError = r.reason ?? "The message couldn't be read."
+    }).pipe(Effect.tap(tally))
+  const known = new Map<string, string>()
+  const labelsNamed = (names: ReadonlyArray<string>) =>
+    Effect.forEach(
+      names.filter((n) => n.trim()),
+      (name) =>
+        Effect.gen(function* () {
+          const id = known.get(name) ?? (yield* callMailbox(row.mailboxId, (s) => s.ensureLabel(name))).id
+          known.set(name, id)
+          return id
         }),
-      ),
     )
+  /** A message from an mbox goes where the file says it was: a Mailyard export, or Google Takeout. */
+  const fileFromMbox = (bytes: Uint8Array) =>
+    Effect.gen(function* () {
+      const { filing, raw } = yield* readFiling(bytes)
+      if (filing?.draft) return yield* fileDraft(mailbox, raw, filing.draft).pipe(Effect.tap(tally))
+      const gmail = filing ? null : gmailLabels(raw)
+      const from = filing ?? (gmail === null ? null : gmailFiling(gmail))
+      if (!from) return yield* file(raw, [], null)
+      // As with IMAP, other services' drafts aren't imported.
+      if (from.folder === "drafts" || ("draft" in from && from.draft === true)) {
+        counts.skipped++
+        return
+      }
+      return yield* file(raw, flagsOf(from), "receivedAt" in from ? from.receivedAt : null, {
+        folder: from.folder,
+        labelIds: yield* labelsNamed(from.labels),
+      })
+    })
   if ("uids" in batch) {
     const client = yield* connect(row)
     yield* imap(`EXAMINE ${folder.name}`, () =>
@@ -465,7 +561,7 @@ export const runBatch = Effect.fn("imports.batch")(function* (
         lastError = "The mbox file ended before this message."
         continue
       }
-      yield* file(mboxMessage(part), [], null)
+      yield* fileFromMbox(mboxMessage(part))
     }
   }
   // Steps run one at a time, so progress is read, updated and written without a race.
