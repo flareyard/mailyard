@@ -24,7 +24,7 @@ import {
 } from "../oauth/grants.ts"
 import { publicLook } from "../public/look.ts"
 import { linkOrigin } from "../public/origin.ts"
-import { escapeHtml as esc, glyph, notice, shellPage } from "../public/shell.ts"
+import { appTheme, escapeHtml as esc, glyph, notice, shellPage } from "../public/shell.ts"
 import { sessionToken } from "./auth.ts"
 import { runtimeFor } from "./inbound.ts"
 
@@ -315,7 +315,7 @@ const handleAuthorize = async (request: Request, env: Env) => {
   const look = await run.runPromise(publicLook)
   const page = (status: number, title: string, body: string, formAction: ReadonlyArray<string> = []) =>
     shellPage({
-      theme: look.theme,
+      theme: appTheme(look.theme),
       title,
       status,
       postalAddress: look.postalAddress,
@@ -473,7 +473,7 @@ const handleSignIn = async (request: Request, env: Env) => {
   const look = await run.runPromise(publicLook)
   const page = (status: number, body: string) =>
     shellPage({
-      theme: look.theme,
+      theme: appTheme(look.theme),
       title: "Sign in",
       status,
       postalAddress: look.postalAddress,

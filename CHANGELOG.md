@@ -2,6 +2,21 @@
 
 What changed in each release of Mailyard, and what to know before updating or going back.
 
+## 0.3.6
+
+**Signing in**
+
+- Emailed sign-in links work again. In a browser their button answered "Open the link again", and so did the pages that connect an app to Mailyard.
+- Those pages are titled with your workspace's brand or Mailyard, no longer "Mailing preferences".
+
+**Installing**
+
+- The Public address setting can be left empty: links then use the address each request came in on.
+
+**Web app**
+
+- The sidebar shows the time Cloudflare resets your daily quota, instead of always midnight.
+
 ## 0.3.5
 
 0.3.4 was prepared but never published.

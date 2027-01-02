@@ -7,7 +7,7 @@ import { clientOf, openSession } from "../src/domain/sessions.ts"
 import { clientIdUrlProblem, redirectMatches, redirectProblem } from "../src/oauth/clients.ts"
 import { runtimeFor } from "../src/workers/inbound.ts"
 import { goodDomain, installDohFixture, setDns } from "./dns.ts"
-import { ADMIN, call, json } from "./helpers.ts"
+import { ADMIN, call, formOrigin, json } from "./helpers.ts"
 
 /**
  * HAL-3462: OAuth 2.1 for MCP clients, end to end. A client publishes a metadata document on
@@ -255,11 +255,18 @@ describe("connecting a client (HAL-3462)", () => {
     const signIn = await signedOut.text()
     expect(signIn).toContain('action="/oauth/authorize/sign-in"')
     expect(signIn).toContain("Example Agent")
+    const asked = await fetchWorker("/oauth/authorize/sign-in", {
+      method: "POST",
+      headers: { origin: formOrigin(signedOut), "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ email: `${uid()}@nobody.example`, return: "/oauth/authorize?x=1" }),
+    })
+    expect(asked.status).toBe(200)
 
     const sender = await person("sender")
     const box = await mailbox(sender.id)
     const page = await authorizePage(params, sender.cookie)
     expect(page.status).toBe(200)
+    expect(formOrigin(page)).toBe(ORIGIN)
     expect(page.headers.get("content-security-policy")).toContain("form-action 'self' https://client.example")
     expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'")
     const html = await page.text()

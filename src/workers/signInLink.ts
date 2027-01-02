@@ -4,7 +4,7 @@ import { callerFor, redeemSignInLinkFor } from "../domain/people.ts"
 import { ROLE_SCOPES } from "../domain/permissions.ts"
 import { clientOf, openSession, SESSION_COOKIE, SESSION_MAX_MS } from "../domain/sessions.ts"
 import { publicLook } from "../public/look.ts"
-import { escapeHtml as esc, glyph, shellPage } from "../public/shell.ts"
+import { appTheme, escapeHtml as esc, glyph, shellPage } from "../public/shell.ts"
 import { runtimeFor } from "./inbound.ts"
 
 /**
@@ -30,7 +30,7 @@ export const handleSignInLink = async (request: Request, env: Env, token: string
   const look = await run.runPromise(publicLook)
   const page = (status: number, title: string, body: string) =>
     shellPage({
-      theme: look.theme,
+      theme: appTheme(look.theme),
       title,
       status,
       postalAddress: look.postalAddress,

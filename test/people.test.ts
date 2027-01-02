@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers"
 import { describe, expect, it } from "vitest"
 import { localMailKey } from "../src/layers.ts"
 import { installDohFixture } from "./dns.ts"
-import { ADMIN, call, createKey, json } from "./helpers.ts"
+import { ADMIN, call, createKey, formOrigin, json } from "./helpers.ts"
 
 installDohFixture()
 
@@ -168,7 +168,10 @@ describe("people, roles and invitations (HAL-3361)", () => {
     const page = await call(`/v1/session/link/${token}`)
     expect(page.status).toBe(200)
     expect(page.headers.get("set-cookie")).toBeNull()
-    expect(await page.text()).toContain(`action="/v1/session/link/${token}"`)
+    const shown = await page.text()
+    expect(shown).toContain(`action="/v1/session/link/${token}"`)
+    // With no brand set, the page is Mailyard's own, not a mailing's.
+    expect(shown).not.toContain("Mailing preferences")
     // The button's POST from another site is refused; from this site it signs in and goes to the app.
     const forged = await call(`/v1/session/link/${token}`, {
       method: "POST",
@@ -178,7 +181,7 @@ describe("people, roles and invitations (HAL-3361)", () => {
     const used = await exports.default.fetch(
       new Request(`${ORIGIN}/v1/session/link/${token}`, {
         method: "POST",
-        headers: { origin: ORIGIN },
+        headers: { origin: formOrigin(page), "sec-fetch-site": "same-origin" },
         redirect: "manual",
       }),
     )

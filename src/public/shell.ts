@@ -128,11 +128,18 @@ export interface PageTheme {
   readonly dark: Palette
 }
 
+/** What a recipient's page is called when the workspace has no brand. */
+const DEFAULT_PAGE_NAME = "Mailing preferences"
+
+/** The theme for the pages that sign people in: these are the app's, not a mailing's. */
+export const appTheme = (theme: PageTheme): PageTheme =>
+  theme.name === DEFAULT_PAGE_NAME ? { ...theme, name: "Mailyard" } : theme
+
 /** The page theme for a workspace: its brand when it has set one, else Flareyard's. */
 export const pageTheme = (brand: BrandSettings | null): PageTheme => {
   if (!brand)
     return {
-      name: "Mailing preferences",
+      name: DEFAULT_PAGE_NAME,
       logoUrl: null,
       siteUrl: null,
       fontsHref: FLAREYARD_FONTS_HREF,
@@ -298,7 +305,10 @@ ${input.body}
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "referrer-policy": "no-referrer",
+      // Not no-referrer: under it a browser sends `Origin: null` with the page's own form, and the pages that
+      // check where a post came from (sign-in links, connecting an app) refuse everyone. Other sites still
+      // get no referrer.
+      "referrer-policy": "same-origin",
       "x-content-type-options": "nosniff",
       "content-security-policy": shellCsp(theme.fontsHref, input.formAction),
       ...(input.redirect ? { refresh: `${input.redirect.after};url=${input.redirect.url}` } : {}),
