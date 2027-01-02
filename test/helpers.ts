@@ -15,6 +15,15 @@ export const call = (path: string, init: RequestInit & { key?: string; json?: un
   )
 }
 
+/**
+ * The Origin a browser sends when a form on this page posts to its own site: "null" when the page's
+ * Referrer-Policy is no-referrer, the page's origin otherwise (Fetch standard, "append a request
+ * Origin header"; measured in Chromium 2027-01-02). Tests of a page's form post with this, not with an
+ * Origin they made up, or a page no browser can use still passes.
+ */
+export const formOrigin = (page: Response, origin = "https://mailyard.test") =>
+  page.headers.get("referrer-policy") === "no-referrer" ? "null" : origin
+
 export const json = async <T = Record<string, unknown>>(response: Response) => (await response.json()) as T
 
 export const createKey = async (kind: "secret" | "public", scopes?: Array<string>) => {

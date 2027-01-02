@@ -3,7 +3,7 @@
   "id": "mailyard",
   "name": "Mailyard",
   "description": "Inboxes, transactional email, contacts, campaigns and automations on your own Cloudflare account.",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "repository": "https://github.com/flareyard/mailyard",
   "stack": "wrangler.jsonc",
   "plan": "workers-paid",
@@ -137,7 +137,8 @@
       "name": "MAILYARD_PUBLIC_ORIGIN",
       "label": "Public address",
       "type": "url",
-      "help": "Where people open the app, e.g. https://mail.example.com. Unsubscribe, view and tracking links use it; other hostnames redirect app pages here. Empty: each request's own address."
+      "help": "Where people open the app, e.g. https://mail.example.com. Unsubscribe, view and tracking links use it; other hostnames redirect app pages here. Empty: each request's own address.",
+      "optional": true
     },
     {
       "name": "MAILYARD_CLASSIFIER",

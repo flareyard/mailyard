@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { api, unwrap } from "../api/client.ts"
 import { fmtIn, fmtInt, fmtUsd, num } from "../lib/format.ts"
+import { utcTime } from "../ops/format.ts"
 
 export const usageQuery = {
   queryKey: ["usage"],
@@ -88,7 +89,7 @@ export function QuotaMeter() {
           <div className="meter meter-unknown" role="img" aria-label={reason ?? "Quota unknown"} />
         )}
         <div className="quota-foot hide-rail">
-          {known && today.resetsAt ? `Resets 00:00 UTC · ${fmtIn(today.resetsAt)}` : reason}
+          {known && today.resetsAt ? `Resets ${utcTime(today.resetsAt)} · ${fmtIn(today.resetsAt)}` : reason}
         </div>
       </div>
       <div className="quota-row">
